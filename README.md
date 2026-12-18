@@ -1,1 +1,118 @@
-Dilute.
+# Dilute
+
+A dilution mistake rarely looks like a mistake, it looks like a normal protocol line, and the experiment fails three days later for a reason nobody can trace.
+
+Dilute is a lab dilution and concentration checker built for the Code Olympics Winter Championship Precision lane. It parses messy protocol quantities, solves dilution maths, plans serial dilutions, and refuses loudly when an instruction is impossible, ambiguous, or outside pipetting reality. Refusal is the feature. A calculator that guesses at "5%" or "1:10" is worse than no calculator, because it turns an unclear protocol into a confident wrong solution.
+
+## Run it
+
+Python 3.10 or newer, standard library only, nothing to install.
+
+```bash
+python dilute.py dilute "10 mM" "1 mM" "100 uL"
+python dilute.py serial "10 mM" 10 3 "100 uL"
+python dilute.py mass "1 M" "180.16 g/mol" "100 mL"
+python dilute.py molarity "18.016 g" "180.16 g/mol" "100 mL"
+python dilute.py percent "5% w/v"
+python dilute.py ratio "1:10" total
+python dilute.py check "5 mM"
+```
+
+Example output:
+
+```text
+$ python dilute.py dilute "10 mM" "1 mM" "100 uL"
+stock volume: 10 uL
+diluent volume: 90 uL
+final volume: 100 uL
+dilution factor: 10
+```
+
+## Live demo
+
+Live demo: https://dilute-precision.vercel.app . You can also open index.html in any browser. It is a single file with no external assets, so it also works offline from a clean checkout. The page mirrors the Python rules for the dilution solver, protocol line checks, and serial plans, and its preset buttons run the cheat tests below in one click, including the bare percent, the ambiguous ratio, concentrating by dilution, and the unpipettable volume warning.
+
+## Run the tests
+
+One command, no dependencies:
+
+```bash
+python -m unittest
+```
+
+The suite covers parsing, unit traps, ambiguity refusal, hostile input, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, and the command line itself. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
+
+## What it understands
+
+Concentrations: M, mM, uM, nM, pM, mg/mL, ug/mL, ng/uL, g/L, mg/L, percent w/v, percent v/v, and fold stock like 10x. Micro sign variants from copied protocols are accepted. Volumes: L, mL, uL, nL. Masses: kg, g, mg, ug, ng. Molecular weight: g/mol, Da, kDa. Fold dilutions: 10-fold, 10 fold, 1/10.
+
+Case matters on purpose. mM is a concentration and mm is a length, so "5 mm" is refused instead of being silently treated as millimolar.
+
+## What it refuses, and why
+
+These are the cheat tests. Each one is a real way bench maths goes wrong.
+
+```text
+$ python dilute.py check "5%"
+REFUSED: '5%' gives a percent with no basis. Percent can be w/v (grams per 100 mL), v/v (mL per 100 mL), or w/w (grams per 100 g), and they are different solutions. Write the basis, for example '5% w/v'.
+
+$ python dilute.py check "1:10"
+REFUSED: ratio '1:10' is ambiguous: 1:10 can mean 1 part in 10 parts total, or 1 part plus 10 parts diluent (1 in 11). Say which convention with parse_ratio(text, mode) where mode is 'total' or 'plus'.
+
+$ python dilute.py dilute "500 uM" "1 mM" "100 uL"
+REFUSED: final concentration is higher than stock. Dilution cannot concentrate. Check for a unit trap, for example mM written where M was meant.
+```
+
+Also refused: bare numbers with no unit, percent w/w without a density, molar against mass concentration without a molecular weight, negative, zero, NaN, and infinite quantities, malformed text, unknown units, a stock volume larger than the final volume, a serial plan whose transfer and total contradict the stated factor, and a dilution factor below 1.
+
+## Pipetting reality
+
+Correct maths can still be unpipettable. Volumes below 0.5 uL warn that most pipettes cannot deliver them reliably and suggest a pre-dilution or a larger final volume. Volumes under 2 uL warn about large pipetting error. Volumes over 1000 uL warn that they exceed a standard P1000 in one stroke. Warnings never change the numbers, they sit next to them where the person pipetting will see them.
+
+```text
+$ python dilute.py dilute "1 M" "1 uM" "100 uL"
+stock volume: 0.0001 uL
+diluent volume: 100 uL
+final volume: 100 uL
+dilution factor: 1e+06
+WARNING: stock volume is 0.0001 uL, below 0.5 uL. Most pipettes cannot deliver this reliably. Dilute the stock first, or make a larger final volume.
+```
+
+## Unit traps it gets right
+
+1 mg/mL equals 1 g/L. 1 ug/mL equals 1 mg/L and equals 1 ng/uL. 1 percent w/v equals 10 mg/mL, not 1 mg/mL, so 0.9 percent saline is 9 mg/mL. Each equality has a named test, because these are exactly the conversions people do in their heads at midnight.
+
+## Library use
+
+```python
+from dilute import solve_dilution, plan_serial, mass_needed
+
+result = solve_dilution(c1="10 mM", c2="1 mM", v2="100 uL")
+print(result.stock_volume_ul, result.diluent_volume_ul, result.warnings)
+
+plan = plan_serial("10 mM", "10-fold", 5, "100 uL")
+for step in plan:
+    print(step.step, step.concentration.describe())
+
+print(mass_needed("1 M", "180.16 g/mol", "100 mL").value, "mg")
+```
+
+solve_dilution accepts exactly one unknown among c1, v1, c2, v2 and solves for it, so the same function answers how much stock, how much final volume, what stock concentration, or what final concentration.
+
+## Decisions
+
+Ambiguity is an error, not a default. Ratios need an explicit convention, percents need a basis, and bare numbers need a unit. The error message always says what to write instead, so refusal teaches the fix.
+
+Canonical units inside, human units outside. Molar concentration is stored as mol per litre, mass concentration as mg per mL, volume as uL, mass as mg. Every conversion happens at parse time in one place, which is what makes the roundtrip tests meaningful.
+
+Warnings are separate from errors. An impossible instruction is refused. A possible but unreliable one, like pipetting 0.2 uL, is answered with a warning attached.
+
+Standard library only. A precision tool that needs a package install before it can check a protocol line will not be there when the protocol line is being checked.
+
+## Limits, stated plainly
+
+Dilute does not handle percent w/w conversions, because they need solution density. It does not model volume contraction when liquids mix, so percent v/v maths assumes volumes add. It does not know your pipette model, so the 0.5 uL and 1000 uL thresholds are general bench guidance, not a calibration certificate. It checks quantities, not chemistry: it will happily dilute two things that should never meet. Significant figure formatting rounds for display only, internal values stay full precision.
+
+## AI tools disclosure
+
+Built with AI assistance under human direction for Code Olympics Winter Championship, Precision lane. The human chose the lane, the concept, and the guardrail behaviour. AI assistance wrote and tested the code. Every claim in this README is covered by the test suite, and the suite is the proof, not this paragraph.
