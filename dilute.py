@@ -53,8 +53,134 @@ VOLUME_TO_UL = {
 # Micro sign variants seen in copied protocols. Both map to plain u.
 MICRO_VARIANTS = ("µ", "μ")
 
-NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 QUANTITY_RE = re.compile(r"^\s*(" + NUMBER + r")\s*(.*?)\s*$")
+MAX_INPUT_CHARS = 200
+
+MOL_PER_LITRE_TO_M = {
+    "mol/L": 1.0,
+    "mmol/L": 1e-3,
+    "umol/L": 1e-6,
+    "nmol/L": 1e-9,
+    "pmol/L": 1e-12,
+}
+
+# Count concentrations dilute only against their own kind. Cells and
+# colony forming units are not interchangeable, and neither are enzyme
+# units and international units, so each gets its own kind.
+COUNT_KINDS = {
+    "cells": "cell_conc",
+    "cell": "cell_conc",
+    "CFU": "cfu_conc",
+    "cfu": "cfu_conc",
+    "U": "activity_conc",
+    "IU": "iu_conc",
+}
+
+VULGAR_FRACTIONS = {
+    "\u00bd": 0.5, "\u00bc": 0.25, "\u00be": 0.75,
+    "\u2153": 1 / 3, "\u2154": 2 / 3, "\u215b": 0.125,
+    "\u215c": 0.375, "\u215d": 0.625, "\u215e": 0.875,
+    "\u2155": 0.2, "\u2156": 0.4, "\u2157": 0.6, "\u2158": 0.8,
+    "\u2159": 1 / 6, "\u215a": 5 / 6,
+}
+
+SUPERSCRIPT_DIGITS = {
+    "\u2070": "0", "\u00b9": "1", "\u00b2": "2", "\u00b3": "3",
+    "\u2074": "4", "\u2075": "5", "\u2076": "6", "\u2077": "7",
+    "\u2078": "8", "\u2079": "9", "\u207b": "-",
+}
+
+
+def _short(text) -> str:
+    """Truncated repr, so a hostile megabyte input stays out of logs."""
+    shown = repr(text)
+    if len(shown) > 80:
+        shown = shown[:77] + "..."
+    return shown
+
+
+def _normalise_text(text: str) -> str:
+    """Fold copied protocol typography into plain ASCII digits.
+
+    Arabic Indic, Devanagari and fullwidth digits, vulgar fractions,
+    superscript exponents and non breaking spaces all appear in copied
+    protocols. They mean the same numbers, so they parse the same.
+    """
+    out = []
+    for char in text:
+        code = ord(char)
+        folded = None
+        for base in (0x0660, 0x06F0, 0x0966, 0xFF10):
+            if base <= code <= base + 9:
+                folded = str(code - base)
+                break
+        if folded is not None:
+            out.append(folded)
+        elif char in ("\u00a0", "\u2009", "\u202f", "\u2007"):
+            out.append(" ")
+        elif char == "\u00d7":
+            out.append("x")
+        else:
+            out.append(char)
+    text = "".join(out)
+    # Superscript exponent after 10, for example 10 with superscript 6.
+    text = re.sub(
+        r"10([\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u207b]+)",
+        lambda m: "10^" + "".join(SUPERSCRIPT_DIGITS[c] for c in m.group(1)),
+        text,
+    )
+    # Vulgar fraction, alone or after a whole number, for example 1 and
+    # a half written as one glyph pair.
+    def vulgar(match):
+        whole = match.group(1)
+        value = VULGAR_FRACTIONS[match.group(2)]
+        if whole:
+            value += int(whole)
+        return repr(value)
+    text = re.sub(r"([0-9]+)?([" + "".join(VULGAR_FRACTIONS) + r"])",
+                  vulgar, text)
+    return text
+
+
+def _guard_input(text, what: str = "quantity") -> str:
+    if not isinstance(text, str):
+        raise DiluteError(what + " must be text, got " + _short(text))
+    if len(text) > MAX_INPUT_CHARS:
+        raise DiluteError(
+            what + " is " + str(len(text)) + " characters, over the "
+            + str(MAX_INPUT_CHARS) + " character limit. Refused rather "
+            "than parsed, a protocol quantity is never that long."
+        )
+    for char in text:
+        if ord(char) < 32 and char not in "\t\n\r":
+            raise DiluteError(
+                what + " contains a control character (code "
+                + str(ord(char)) + "), refused"
+            )
+        if ord(char) == 127:
+            raise DiluteError(what + " contains a control character, refused")
+    return _normalise_text(text)
+
+
+def _finite_result(value: float, what: str) -> float:
+    """Computed values must stay physical. Overflow is a refusal."""
+    if math.isnan(value):
+        raise DiluteError(what + " came out as NaN, refused")
+    if math.isinf(value):
+        raise DiluteError(
+            what + " overflowed past the largest representable number. "
+            "The inputs are outside physical range, refused rather than "
+            "reported as infinity."
+        )
+    if value == 0:
+        raise DiluteError(
+            what + " underflowed to zero. The inputs are outside physical "
+            "range, refused rather than reported as zero."
+        )
+    if value < 0:
+        raise DiluteError(what + " came out negative, refused")
+    return value
 
 
 def _normalise_unit(unit: str) -> str:
@@ -106,6 +232,10 @@ class Quantity:
         labels = {
             "molar": "M",
             "mass_conc": "mg/mL",
+            "cell_conc": "cells/mL",
+            "cfu_conc": "CFU/mL",
+            "activity_conc": "U/mL",
+            "iu_conc": "IU/mL",
             "percent_wv": "% w/v",
             "percent_vv": "% v/v",
             "fold_stock": "x",
@@ -118,80 +248,187 @@ class Quantity:
 
 def parse_quantity(text, allow_zero: bool = False) -> Quantity:
     """Parse a messy protocol quantity, or refuse with a clear reason."""
-    if not isinstance(text, str):
-        raise DiluteError("quantity must be text, got " + repr(text))
-    raw = text.strip()
+    raw = _guard_input(text).strip()
     if not raw:
         raise DiluteError("empty quantity, nothing to parse")
+    if "," in raw:
+        raise AmbiguousError(
+            _short(text) + " contains a comma. A comma can be a decimal "
+            "mark (1,5) or a thousands separator (1,000), and guessing "
+            "wrong is a thousandfold error. Write a dot for decimals "
+            "and no separator for thousands."
+        )
     lowered = raw.lower()
     if lowered in ("nan", "+nan", "-nan", "inf", "+inf", "-inf",
                    "infinity", "+infinity", "-infinity"):
-        raise DiluteError(repr(text) + " is not a physical quantity")
+        raise DiluteError(_short(text) + " is not a physical quantity")
     if ":" in raw:
         raise AmbiguousError(
-            "ratio " + repr(text) + " is ambiguous: 1:10 can mean 1 part in "
+            "ratio " + _short(text) + " is ambiguous: 1:10 can mean 1 part in "
             "10 parts total, or 1 part plus 10 parts diluent (1 in 11). "
             "Say which convention with parse_ratio(text, mode) where mode "
             "is 'total' or 'plus'."
         )
+    # Caret scientific notation, common for cell counts: 10^6 cells/mL
+    # and 2.5x10^6 cells/mL. The exponent must be a whole number.
+    caret = re.match(
+        r"^([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))\s*[x*]\s*10\^"
+        r"([+-]?[0-9]+)\s*(.*?)\s*$", raw)
+    bare_caret = None
+    if not caret:
+        bare_caret = re.match(r"^10\^([+-]?[0-9]+)\s*(.*?)\s*$", raw)
+    mixed = None
+    if not caret and not bare_caret:
+        mixed = re.match(
+            r"^([0-9]+)\s+([0-9]+)/([0-9]+)\s+(.*?)\s*$", raw)
+    if caret or bare_caret or mixed:
+        if caret:
+            mantissa = float(caret.group(1))
+            exponent = int(caret.group(2))
+            unit_text = caret.group(3)
+            if abs(exponent) > 308:
+                raise DiluteError(
+                    "exponent in " + _short(text) + " is outside physical "
+                    "range, refused")
+            number = mantissa * (10.0 ** exponent)
+        elif bare_caret:
+            exponent = int(bare_caret.group(1))
+            unit_text = bare_caret.group(2)
+            if abs(exponent) > 308:
+                raise DiluteError(
+                    "exponent in " + _short(text) + " is outside physical "
+                    "range, refused")
+            number = 10.0 ** exponent
+        else:
+            whole = int(mixed.group(1))
+            numerator = int(mixed.group(2))
+            denominator = int(mixed.group(3))
+            unit_text = mixed.group(4)
+            if denominator == 0:
+                raise DiluteError(
+                    "mixed fraction in " + _short(text)
+                    + " divides by zero, refused")
+            if numerator >= denominator:
+                raise AmbiguousError(
+                    "mixed fraction in " + _short(text) + " has a part "
+                    "larger than one whole. Write it as a decimal so "
+                    "there is no doubt.")
+            number = whole + numerator / denominator
+        _check_number(number, "quantity " + _short(text),
+                      allow_zero=allow_zero)
+        if number == 0 and not allow_zero:
+            raise DiluteError("quantity " + _short(text) + " is zero")
+        unit = _normalise_unit(unit_text)
+        return _quantity_from_unit(number, unit, unit_text, raw, text,
+                                   allow_zero)
     match = QUANTITY_RE.match(raw)
     if not match:
-        raise DiluteError("cannot parse quantity " + repr(text))
+        if re.match(r"(?i:^od\s*[0-9]*\b)", raw):
+            raise AmbiguousError(
+                _short(text) + " is an optical density reading. OD is "
+                "not a concentration without a calibration curve for "
+                "this organism and instrument, so it cannot be diluted "
+                "on paper. Convert it to cells/mL or CFU/mL first.")
+        raise DiluteError("cannot parse quantity " + _short(text))
     number_text, unit_text = match.group(1), match.group(2)
     try:
         number = float(number_text)
     except ValueError:
-        raise DiluteError("cannot parse number in " + repr(text))
-    _check_number(number, "quantity " + repr(text), allow_zero=allow_zero)
+        raise DiluteError("cannot parse number in " + _short(text))
+    _check_number(number, "quantity " + _short(text), allow_zero=allow_zero)
     unit = _normalise_unit(unit_text)
+    return _quantity_from_unit(number, unit, unit_text, raw, text,
+                               allow_zero)
+
+
+def _make(kind, value, raw, source_number=None):
+    """Build a Quantity, refusing overflow and silent underflow."""
+    if math.isnan(value) or math.isinf(value):
+        raise DiluteError(
+            "quantity " + _short(raw) + " overflowed in canonical units. "
+            "Outside physical range, refused rather than reported as "
+            "infinity.")
+    if value == 0 and source_number not in (None, 0, 0.0):
+        raise DiluteError(
+            "quantity " + _short(raw) + " underflowed to zero in "
+            "canonical units. Outside physical range, refused rather "
+            "than reported as zero.")
+    if kind == "percent_vv" and value > 100:
+        raise DiluteError(
+            _short(raw) + " is over 100 percent v/v. A liquid cannot be "
+            "more than all of itself, check for a unit trap.")
+    return Quantity(kind, value, raw)
+
+
+def _quantity_from_unit(number, unit, unit_text, raw, text, allow_zero):
 
     if unit == "":
         raise AmbiguousError(
-            "bare number " + repr(text) + " has no unit. A concentration, "
+            "bare number " + _short(text) + " has no unit. A concentration, "
             "volume, or mass without a unit is a guess, refused."
         )
     if unit in MOLAR_TO_M:
-        return Quantity("molar", number * MOLAR_TO_M[unit], raw)
+        return _make("molar", number * MOLAR_TO_M[unit], raw, number)
     if unit in VOLUME_TO_UL:
-        return Quantity("volume", number * VOLUME_TO_UL[unit], raw)
+        return _make("volume", number * VOLUME_TO_UL[unit], raw, number)
     if unit in MASS_TO_MG:
-        return Quantity("mass", number * MASS_TO_MG[unit], raw)
+        return _make("mass", number * MASS_TO_MG[unit], raw, number)
     if unit in ("g/mol", "Da"):
-        return Quantity("molecular_weight", number, raw)
+        return _make("molecular_weight", number, raw, number)
     if unit == "kDa":
-        return Quantity("molecular_weight", number * 1000.0, raw)
+        return _make("molecular_weight", number * 1000.0, raw, number)
     if unit in ("x", "X"):
-        return Quantity("fold_stock", number, raw)
+        return _make("fold_stock", number, raw, number)
     if unit in ("fold", "-fold"):
-        return Quantity("fold_stock", number, raw)
+        return _make("fold_stock", number, raw, number)
     if unit == "%":
         raise AmbiguousError(
-            repr(text) + " gives a percent with no basis. Percent can be "
+            _short(text) + " gives a percent with no basis. Percent can be "
             "w/v (grams per 100 mL), v/v (mL per 100 mL), or w/w (grams "
             "per 100 g), and they are different solutions. Write the "
             "basis, for example '5% w/v'."
         )
     if unit in ("%w/v", "%(w/v)"):
-        return Quantity("percent_wv", number, raw)
+        return _make("percent_wv", number, raw, number)
     if unit in ("%v/v", "%(v/v)"):
-        return Quantity("percent_vv", number, raw)
+        return _make("percent_vv", number, raw, number)
     if unit in ("%w/w", "%(w/w)"):
         raise AmbiguousError(
-            repr(text) + " is percent w/w. Converting it to a volume based "
+            _short(text) + " is percent w/w. Converting it to a volume based "
             "concentration needs the solution density, which was not "
             "given. Supply density, or restate as w/v."
         )
+    if unit in MOL_PER_LITRE_TO_M:
+        return _make("molar", number * MOL_PER_LITRE_TO_M[unit], raw, number)
+    if unit in ("OD", "OD600", "AU", "od", "od600"):
+        raise AmbiguousError(
+            _short(text) + " is an optical density reading. OD is not a "
+            "concentration without a calibration curve for this organism "
+            "and instrument, so it cannot be diluted on paper. Convert "
+            "it to cells/mL or CFU/mL first.")
+    if unit in ("\u00b0C", "C", "\u00b0F", "F", "K", "celsius"):
+        raise DiluteError(
+            _short(text) + " is a temperature, not a concentration, "
+            "volume, or mass. Dilute does not check incubation lines.")
+    if unit in ("ppm", "ppb", "ppt"):
+        raise AmbiguousError(
+            _short(text) + " uses " + unit + " with no basis. Parts per "
+            "million can be mass per mass or mass per volume, and they "
+            "differ by density. Restate as mg/L or percent w/v.")
     if "/" in unit:
         top, _, bottom = unit.partition("/")
+        if top in COUNT_KINDS and bottom in VOLUME_TO_UL:
+            per_ml = number / (VOLUME_TO_UL[bottom] / 1000.0)
+            return _make(COUNT_KINDS[top], per_ml, raw, number)
         if top in MASS_TO_MG and bottom in VOLUME_TO_UL:
             # mg per mL is the canonical mass concentration.
             mg = number * MASS_TO_MG[top]
             ml = VOLUME_TO_UL[bottom] / 1000.0
-            return Quantity("mass_conc", mg / ml, raw)
+            return _make("mass_conc", mg / ml, raw, number)
         raise DiluteError(
-            "unknown compound unit " + repr(unit_text) + " in " + repr(text)
+            "unknown compound unit " + repr(unit_text) + " in " + _short(text)
         )
-    raise DiluteError("unknown unit " + repr(unit_text) + " in " + repr(text))
+    raise DiluteError("unknown unit " + repr(unit_text) + " in " + _short(text))
 
 
 def parse_ratio(text, mode=None) -> float:
@@ -201,21 +438,28 @@ def parse_ratio(text, mode=None) -> float:
     mode 'plus' means 1 part plus 10 parts diluent, factor 11.
     Without a mode this refuses, because both conventions are in use.
     """
-    if not isinstance(text, str) or ":" not in text:
-        raise DiluteError("ratio must look like '1:10', got " + repr(text))
+    text = _guard_input(text, "ratio")
+    if ":" not in text:
+        raise DiluteError("ratio must look like '1:10', got " + _short(text))
+    if "," in text:
+        raise AmbiguousError(
+            "ratio " + _short(text) + " contains a comma, which can be a "
+            "decimal mark or a separator. Write decimals with a dot.")
     parts = text.strip().split(":")
     if len(parts) != 2:
-        raise DiluteError("ratio must have exactly two parts, got " + repr(text))
+        raise DiluteError("ratio must have exactly two parts, got " + _short(text))
+    if not all(re.fullmatch(NUMBER, part.strip()) for part in parts):
+        raise DiluteError("ratio parts must be numbers, got " + _short(text))
     try:
         left = float(parts[0].strip())
         right = float(parts[1].strip())
     except ValueError:
-        raise DiluteError("ratio parts must be numbers, got " + repr(text))
+        raise DiluteError("ratio parts must be numbers, got " + _short(text))
     _check_number(left, "ratio left part")
     _check_number(right, "ratio right part")
     if mode is None:
         raise AmbiguousError(
-            "ratio " + repr(text) + " is ambiguous: it can mean " + str(left)
+            "ratio " + _short(text) + " is ambiguous: it can mean " + str(left)
             + " part in " + str(right) + " parts total, or " + str(left)
             + " part plus " + str(right) + " parts diluent. Pass mode "
             "'total' or 'plus'."
@@ -226,9 +470,9 @@ def parse_ratio(text, mode=None) -> float:
                 "ratio " + repr(text) + " with mode 'total' would concentrate, "
                 "not dilute: the total is smaller than the part taken."
             )
-        return right / left
+        return _finite_result(right / left, "ratio factor")
     if mode == "plus":
-        return (left + right) / left
+        return _finite_result((left + right) / left, "ratio factor")
     raise DiluteError("ratio mode must be 'total' or 'plus', got " + repr(mode))
 
 
@@ -238,6 +482,12 @@ def parse_fold_dilution(text) -> float:
         return _check_number(text, "dilution factor")
     if not isinstance(text, str):
         raise DiluteError("dilution factor must be text or a number")
+    text = _guard_input(text, "dilution factor")
+    if "," in text:
+        raise AmbiguousError(
+            "dilution factor " + _short(text) + " contains a comma, "
+            "which can be a decimal mark or a separator. Write decimals "
+            "with a dot.")
     raw = text.strip().lower()
     raw = raw.replace("dilution", "").strip()
     if raw.endswith("-fold"):
@@ -246,20 +496,19 @@ def parse_fold_dilution(text) -> float:
         raw = raw[:-4].strip()
     if "/" in raw:
         top, _, bottom = raw.partition("/")
-        try:
-            numerator = float(top.strip())
-            denominator = float(bottom.strip())
-        except ValueError:
-            raise DiluteError("cannot parse fold dilution " + repr(text))
+        if not (re.fullmatch(NUMBER, top.strip())
+                and re.fullmatch(NUMBER, bottom.strip())):
+            raise DiluteError("cannot parse fold dilution " + _short(text))
+        numerator = float(top.strip())
+        denominator = float(bottom.strip())
         _check_number(numerator, "fold dilution numerator")
         _check_number(denominator, "fold dilution denominator")
         factor = denominator / numerator
     else:
-        try:
-            factor = float(raw)
-        except ValueError:
-            raise DiluteError("cannot parse fold dilution " + repr(text))
-    _check_number(factor, "dilution factor")
+        if not re.fullmatch(NUMBER, raw):
+            raise DiluteError("cannot parse fold dilution " + _short(text))
+        factor = float(raw)
+    _finite_result(factor, "dilution factor")
     if factor < 1:
         raise DiluteError(
             "dilution factor " + repr(factor) + " is below 1, that is a "
@@ -290,19 +539,22 @@ def _as_quantity(value, expected_kinds, what, allow_zero=False) -> Quantity:
 
 
 CONCENTRATION_KINDS = ("molar", "mass_conc", "percent_wv", "percent_vv",
-                       "fold_stock")
+                       "fold_stock", "cell_conc", "cfu_conc",
+                       "activity_conc", "iu_conc")
 
 
 def _concentration_in(quantity: Quantity, target_kind: str, mw=None) -> float:
     """Convert a concentration quantity into target_kind canonical value."""
     if quantity.kind == target_kind:
+        if math.isnan(quantity.value) or math.isinf(quantity.value):
+            raise DiluteError("converted concentration overflowed, refused")
         return quantity.value
     # Percent w/v and mass concentration convert directly.
     # 1 percent w/v is 1 g per 100 mL, which is 10 mg per mL.
     if quantity.kind == "percent_wv" and target_kind == "mass_conc":
-        return quantity.value * 10.0
+        return _finite_result(quantity.value * 10.0, "converted concentration")
     if quantity.kind == "mass_conc" and target_kind == "percent_wv":
-        return quantity.value / 10.0
+        return _finite_result(quantity.value / 10.0, "converted concentration")
     # Molar and mass concentration need a molecular weight.
     if {quantity.kind, target_kind} <= {"molar", "mass_conc", "percent_wv"}:
         if mw is None:
@@ -319,14 +571,17 @@ def _concentration_in(quantity: Quantity, target_kind: str, mw=None) -> float:
             # mol/L times g/mol gives g/L, which equals mg/mL.
             mass_conc = quantity.value * mw_value
         if target_kind == "mass_conc":
-            return mass_conc
+            return _finite_result(mass_conc, "converted concentration")
         if target_kind == "percent_wv":
-            return mass_conc / 10.0
+            return _finite_result(mass_conc / 10.0,
+                                  "converted concentration")
         # target molar: mg/mL equals g/L, divide by g/mol gives mol/L.
-        return mass_conc / mw_value
+        return _finite_result(mass_conc / mw_value,
+                              "converted concentration")
     raise DiluteError(
         "cannot convert " + quantity.kind + " to " + target_kind
-        + ". Percent v/v and fold stock only dilute against their own kind."
+        + ". Percent v/v, fold stock, cells, CFU and activity units only "
+        "dilute against their own kind, they are not interchangeable."
     )
 
 
@@ -400,6 +655,14 @@ def solve_dilution(c1=None, v1=None, c2=None, v2=None, mw=None) -> DilutionResul
     c1_val = None if c1_q is None else _concentration_in(c1_q, kind, mw)
     c2_val = None if c2_q is None else _concentration_in(c2_q, kind, mw)
 
+    if c1_val is not None and c1_val == 0:
+        raise DiluteError("stock concentration is zero, it cannot make a "
+                          "positive final concentration")
+    if c2_val is not None and c2_val == 0:
+        raise DiluteError(
+            "final concentration is zero. That is plain diluent, the "
+            "dilution factor is undefined, refused rather than reported "
+            "as infinity.")
     if unknown == "v1":
         if c1_val == 0:
             raise DiluteError("stock concentration is zero, it cannot make "
@@ -426,13 +689,21 @@ def solve_dilution(c1=None, v1=None, c2=None, v2=None, mw=None) -> DilutionResul
         c2_val = c1_val * v1_ul / v2_ul
         c2_q = Quantity(kind, c2_val, "solved")
 
+    _finite_result(v1_ul, "stock volume")
+    _finite_result(v2_ul, "final volume")
+    _finite_result(c1_val, "stock concentration")
+    _finite_result(c2_val, "final concentration")
+    if kind == "percent_vv" and (c1_val > 100 or c2_val > 100):
+        raise DiluteError(
+            "percent v/v over 100 is impossible, a liquid cannot be "
+            "more than all of itself")
     if v1_ul > v2_ul:
         raise DiluteError(
             "stock volume " + format_sig(v1_ul) + " uL exceeds final volume "
             + format_sig(v2_ul) + " uL. That cannot fit, check the units."
         )
     diluent = v2_ul - v1_ul
-    factor = (c1_val / c2_val) if c2_val else float("inf")
+    factor = _finite_result(c1_val / c2_val, "dilution factor")
     warnings = []
     warnings += pipetting_warnings(v1_ul, "stock volume")
     if diluent > 0:
@@ -484,7 +755,8 @@ def plan_serial(start, factor, steps, transfer, total=None) -> list:
         raise DiluteError("steps must be between 1 and 1000, got " + repr(steps))
     transfer_ul = _as_quantity(transfer, ("volume",), "transfer volume").value
     if total is None:
-        total_ul = transfer_ul * factor_value
+        total_ul = _finite_result(transfer_ul * factor_value,
+                                  "tube total volume")
     else:
         total_ul = _as_quantity(total, ("volume",), "tube total volume").value
         implied = total_ul / transfer_ul
@@ -502,6 +774,11 @@ def plan_serial(start, factor, steps, transfer, total=None) -> list:
     value = start_q.value
     for index in range(1, steps + 1):
         value = value / factor_value
+        if value == 0 or math.isinf(value) or math.isnan(value):
+            raise DiluteError(
+                "serial plan underflowed to zero at step " + str(index)
+                + ". That many steps at this factor is outside physical "
+                "range, refused rather than reported as zero.")
         warnings = pipetting_warnings(transfer_ul, "transfer volume")
         warnings += pipetting_warnings(diluent_ul, "diluent volume")
         plan.append(SerialStep(
@@ -523,7 +800,9 @@ def mass_needed(concentration, molecular_weight, volume) -> Quantity:
     volume_ul = _as_quantity(volume, ("volume",), "volume").value
     litres = volume_ul / 1e6
     grams = conc.value * litres * mw
-    return Quantity("mass", grams * 1000.0, "solved")
+    return Quantity("mass",
+                    _finite_result(grams * 1000.0, "mass to weigh"),
+                    "solved")
 
 
 def molarity_from_mass(mass, molecular_weight, volume) -> Quantity:
@@ -534,18 +813,25 @@ def molarity_from_mass(mass, molecular_weight, volume) -> Quantity:
     volume_ul = _as_quantity(volume, ("volume",), "volume").value
     litres = volume_ul / 1e6
     moles = (mass_mg / 1000.0) / mw
-    return Quantity("molar", moles / litres, "solved")
+    return Quantity("molar",
+                    _finite_result(moles / litres, "molarity"),
+                    "solved")
 
 
 def percent_wv_to_mass_conc(percent) -> Quantity:
     """Percent w/v to mg per mL. 1 percent w/v is 10 mg per mL."""
     quantity = _as_quantity(percent, ("percent_wv",), "percent w/v")
-    return Quantity("mass_conc", quantity.value * 10.0, quantity.original)
+    return Quantity("mass_conc",
+                    _finite_result(quantity.value * 10.0,
+                                   "mass concentration"),
+                    quantity.original)
 
 
 def mass_conc_to_percent_wv(mass_conc) -> Quantity:
     quantity = _as_quantity(mass_conc, ("mass_conc",), "mass concentration")
-    return Quantity("percent_wv", quantity.value / 10.0, quantity.original)
+    return Quantity("percent_wv",
+                    _finite_result(quantity.value / 10.0, "percent w/v"),
+                    quantity.original)
 
 
 def convert_concentration(concentration, target_kind, mw=None) -> Quantity:
@@ -575,6 +861,8 @@ def format_sig(value, sig: int = 3) -> str:
             text = text.rstrip("0").rstrip(".")
         return text
     rounded = round(value, decimals)
+    if rounded >= 1e6:
+        return format(value, "." + str(sig) + "g")
     return format(rounded, ".0f")
 
 
@@ -582,7 +870,14 @@ def round_to_pipette(volume_ul, step_ul=0.5) -> tuple:
     """Round a volume to a pipette step and report the percent error."""
     volume = _check_number(volume_ul, "volume")
     step = _check_number(step_ul, "pipette step")
-    rounded = round(volume / step) * step
+    ratio = volume / step
+    if math.isinf(ratio) or math.isnan(ratio):
+        raise DiluteError(
+            "volume and pipette step are too far apart to round, "
+            "outside physical range, refused")
+    rounded = round(ratio) * step
+    if math.isinf(rounded) or math.isnan(rounded):
+        raise DiluteError("rounded volume overflowed, refused")
     if rounded == 0:
         raise DiluteError(
             "volume " + format_sig(volume) + " uL rounds to zero on a "
@@ -597,6 +892,12 @@ def check_protocol_line(text) -> Quantity:
     quantity = parse_quantity(text)
     if quantity.kind == "volume":
         warnings = tuple(pipetting_warnings(quantity.value, "volume"))
+        return Quantity(quantity.kind, quantity.value, quantity.original,
+                        warnings)
+    if quantity.kind == "percent_wv" and quantity.value > 100:
+        warnings = ("percent w/v over 100 means over 1 g per mL of "
+                    "solution. Possible for a few salts, unusual enough "
+                    "to double check the protocol line.",)
         return Quantity(quantity.kind, quantity.value, quantity.original,
                         warnings)
     return quantity

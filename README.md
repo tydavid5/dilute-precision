@@ -4,6 +4,13 @@ A dilution mistake rarely looks like a mistake, it looks like a normal protocol 
 
 Dilute is a lab dilution and concentration checker built for the Code Olympics Winter Championship Precision lane. It parses messy protocol quantities, solves dilution maths, plans serial dilutions, and refuses loudly when an instruction is impossible, ambiguous, or outside pipetting reality. Refusal is the feature. A calculator that guesses at "5%" or "1:10" is worse than no calculator, because it turns an unclear protocol into a confident wrong solution.
 
+## Judge path, five minutes
+
+1. Open the live demo below. Tap the protocol lines at the bottom, especially "add 5%" and "dilute 1:10", and watch the red REFUSED stamp. Then tap the cells line and watch the tube rack fade.
+2. Run `python -m unittest`. One command, no dependencies, 122 tests. One test runs the page core under Node and checks it accepts and refuses exactly what the Python tool does on a hostile corpus.
+3. Cheat from the terminal: `python dilute.py check "5%"`, `python dilute.py check "1,5 mM"`, `python dilute.py dilute "150% v/v" "10% v/v" "100 uL"`. Each one refuses with the fix in the message.
+4. Read "What it refuses, and why" below. That list is the product.
+
 ## Run it
 
 Python 3.10 or newer, standard library only, nothing to install.
@@ -16,6 +23,7 @@ python dilute.py molarity "18.016 g" "180.16 g/mol" "100 mL"
 python dilute.py percent "5% w/v"
 python dilute.py ratio "1:10" total
 python dilute.py check "5 mM"
+python dilute.py dilute "2.5x10^6 cells/mL" "5x10^5 cells/mL" "10 mL"
 ```
 
 Example output:
@@ -30,7 +38,7 @@ dilution factor: 10
 
 ## Live demo
 
-Live demo: https://dilute-precision.vercel.app . You can also open index.html in any browser. It is a single file with no external assets, so it also works offline from a clean checkout. The page mirrors the Python rules for the dilution solver, protocol line checks, and serial plans, and its preset buttons run the cheat tests below in one click, including the bare percent, the ambiguous ratio, concentrating by dilution, and the unpipettable volume warning.
+Live demo: https://dilute-precision.vercel.app . You can also open index.html in any browser. It is a single file with no external assets, so it also works offline from a clean checkout. The page mirrors the Python rules for the dilution solver, protocol line checks, and serial plans, and its protocol lines at the bottom run the cheat tests in one click, including the bare percent, the ambiguous ratio, concentrating by dilution, cell seeding maths, and the unpipettable volume warning. The tube rack fades from stock colour to target colour by the dilution factor, and a refusal shows as a red bench stamp.
 
 ## Run the tests
 
@@ -40,11 +48,11 @@ One command, no dependencies:
 python -m unittest
 ```
 
-The suite covers parsing, unit traps, ambiguity refusal, hostile input, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, and the command line itself. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
+The suite covers parsing, unit traps, ambiguity refusal, hostile input, overflow and underflow refusal, unicode digits and fractions, decimal commas, cell and CFU counts, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, the command line itself, and page to Python parity under Node. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
 
 ## What it understands
 
-Concentrations: M, mM, uM, nM, pM, mg/mL, ug/mL, ng/uL, g/L, mg/L, percent w/v, percent v/v, and fold stock like 10x. Micro sign variants from copied protocols are accepted. Volumes: L, mL, uL, nL. Masses: kg, g, mg, ug, ng. Molecular weight: g/mol, Da, kDa. Fold dilutions: 10-fold, 10 fold, 1/10.
+Concentrations: M, mM, uM, nM, pM, mol/L and mmol/L family, mg/mL, ug/mL, ng/uL, g/L, mg/L, percent w/v, percent v/v, fold stock like 10x, cells/mL, CFU/mL, U/mL and IU/mL. Cell counts accept caret notation, 2.5x10^6 cells/mL, and superscript exponents. Micro sign variants, Arabic Indic and fullwidth digits, vulgar fractions like a half, and mixed fractions like 1 1/2 mL from copied protocols are accepted. Cells dilute only against cells, CFU only against CFU, and enzyme units are not international units. Volumes: L, mL, uL, nL. Masses: kg, g, mg, ug, ng. Molecular weight: g/mol, Da, kDa. Fold dilutions: 10-fold, 10 fold, 1/10.
 
 Case matters on purpose. mM is a concentration and mm is a length, so "5 mm" is refused instead of being silently treated as millimolar.
 
@@ -63,7 +71,7 @@ $ python dilute.py dilute "500 uM" "1 mM" "100 uL"
 REFUSED: final concentration is higher than stock. Dilution cannot concentrate. Check for a unit trap, for example mM written where M was meant.
 ```
 
-Also refused: bare numbers with no unit, percent w/w without a density, molar against mass concentration without a molecular weight, negative, zero, NaN, and infinite quantities, malformed text, unknown units, a stock volume larger than the final volume, a serial plan whose transfer and total contradict the stated factor, and a dilution factor below 1.
+Also refused: bare numbers with no unit, decimal commas and thousands separators (1,5 and 1,000 are a thousandfold trap), percent w/w without a density, percent v/v over 100, ppm with no basis, OD readings with no calibration curve, temperatures, molar against mass concentration without a molecular weight, cells against CFU, negative, zero, NaN, and infinite quantities, inputs over 200 characters, control characters and null bytes, malformed text, unknown and duplicated units, a stock volume larger than the final volume, a serial plan whose transfer and total contradict the stated factor, a dilution factor below 1, and any result that would overflow to infinity or underflow to a silent zero.
 
 ## Pipetting reality
 
@@ -111,7 +119,7 @@ Standard library only. A precision tool that needs a package install before it c
 
 ## Limits, stated plainly
 
-Dilute does not handle percent w/w conversions, because they need solution density. It does not model volume contraction when liquids mix, so percent v/v maths assumes volumes add. It does not know your pipette model, so the 0.5 uL and 1000 uL thresholds are general bench guidance, not a calibration certificate. It checks quantities, not chemistry: it will happily dilute two things that should never meet. Significant figure formatting rounds for display only, internal values stay full precision.
+Dilute does not handle percent w/w conversions, because they need solution density. It does not convert OD to a count, because that needs a calibration curve. It does not model volume contraction when liquids mix, so percent v/v maths assumes volumes add. It does not know your pipette model, so the 0.5 uL and 1000 uL thresholds are general bench guidance, not a calibration certificate. It checks quantities, not chemistry: it will happily dilute two things that should never meet. Significant figure formatting rounds for display only, internal values stay full precision.
 
 ## AI tools disclosure
 

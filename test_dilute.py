@@ -633,5 +633,172 @@ class TestMoreEdgeCases(unittest.TestCase):
         self.assertIn("REFUSED", proc.stderr)
 
 
+class TestHostileJudgeRound(unittest.TestCase):
+    """Cases a hostile Precision judge would feed it first."""
+
+    def test_decimal_comma_refused_not_guessed(self):
+        for text in ("1,5 mM", "1,000 uL"):
+            with self.subTest(text=text):
+                with self.assertRaises(AmbiguousError):
+                    parse_quantity(text)
+
+    def test_unicode_digits_parse_like_ascii(self):
+        self.assertAlmostEqual(parse_quantity("٥ mM").value, 0.005)
+        self.assertAlmostEqual(parse_quantity("５ mM").value, 0.005)
+        self.assertAlmostEqual(parse_quantity("5\u00a0mM").value, 0.005)
+
+    def test_vulgar_and_mixed_fractions(self):
+        self.assertEqual(parse_quantity("½ mL").value, 500.0)
+        self.assertEqual(parse_quantity("1½ mL").value, 1500.0)
+        self.assertEqual(parse_quantity("1 1/2 mL").value, 1500.0)
+        with self.assertRaises(DiluteError):
+            parse_quantity("1 3/2 mL")
+        with self.assertRaises(DiluteError):
+            parse_quantity("1 1/0 mL")
+
+    def test_caret_scientific_notation_for_counts(self):
+        self.assertEqual(parse_quantity("10^6 cells/mL").value, 1e6)
+        self.assertEqual(parse_quantity("2.5x10^6 cells/mL").value, 2.5e6)
+        self.assertEqual(parse_quantity("10⁶ CFU/mL").value, 1e6)
+        with self.assertRaises(DiluteError):
+            parse_quantity("10^999 cells/mL")
+
+    def test_mol_per_litre_family(self):
+        self.assertAlmostEqual(parse_quantity("5 mmol/L").value, 0.005)
+        self.assertAlmostEqual(parse_quantity("5 umol/L").value, 5e-6)
+        self.assertAlmostEqual(parse_quantity("5 mol/L").value, 5.0)
+
+    def test_cells_dilute_against_cells_only(self):
+        result = solve_dilution(c1="2e6 cells/mL", c2="5e5 cells/mL",
+                                v2="10 mL")
+        self.assertAlmostEqual(result.stock_volume_ul, 2500.0)
+        self.assertAlmostEqual(result.dilution_factor, 4.0)
+        with self.assertRaises(DiluteError):
+            solve_dilution(c1="2e6 cells/mL", c2="5e5 CFU/mL", v2="10 mL")
+        with self.assertRaises(DiluteError):
+            solve_dilution(c1="100 U/mL", c2="10 IU/mL", v2="1 mL")
+
+    def test_antibody_and_primer_and_dmso_lines(self):
+        result = solve_dilution(c1="1 mg/mL", c2="5 ug/mL", v2="1 mL")
+        self.assertAlmostEqual(result.stock_volume_ul, 5.0)
+        result = solve_dilution(c1="100 uM", c2="0.5 uM", v2="25 uL")
+        self.assertAlmostEqual(result.stock_volume_ul, 0.125)
+        self.assertTrue(result.warnings)
+        result = solve_dilution(c1="100% v/v", c2="0.1% v/v", v2="10 mL")
+        self.assertAlmostEqual(result.stock_volume_ul, 10.0)
+
+    def test_percent_vv_over_100_impossible(self):
+        with self.assertRaises(DiluteError):
+            parse_quantity("150% v/v")
+        with self.assertRaises(DiluteError):
+            solve_dilution(c1="100% v/v", c2="150% v/v", v2="100 uL")
+
+    def test_od_temperature_ppm_refused_with_reason(self):
+        for text in ("0.5 OD", "OD600 0.5", "37 °C", "5 ppm"):
+            with self.subTest(text=text):
+                with self.assertRaises(DiluteError):
+                    parse_quantity(text)
+
+    def test_overflow_refused_never_infinity(self):
+        calls = [
+            lambda: parse_quantity("1e308 kg"),
+            lambda: parse_quantity("1e308 kDa"),
+            lambda: mass_needed("1e308 M", "1e308 g/mol", "1 L"),
+            lambda: molarity_from_mass("1e308 kg", "1 Da", "1 nL"),
+            lambda: convert_concentration("1e308 M", "mass_conc",
+                                          mw="1e308 g/mol"),
+            lambda: percent_wv_to_mass_conc("1e308% w/v"),
+            lambda: round_to_pipette(1e308, step_ul=1e-308),
+            lambda: parse_ratio("1e308:1e308", mode="plus"),
+        ]
+        for call in calls:
+            with self.assertRaises(DiluteError):
+                call()
+
+    def test_underflow_refused_never_silent_zero(self):
+        with self.assertRaises(DiluteError):
+            parse_quantity("1e-320 pM")
+        with self.assertRaises(DiluteError):
+            plan_serial("1e-300 M", 10, 1000, "100 uL")
+
+    def test_zero_final_is_plain_diluent_refused(self):
+        with self.assertRaises(DiluteError):
+            solve_dilution(c1="10 mM", c2="0 mM", v2="100 uL")
+
+    def test_long_input_and_null_byte_refused(self):
+        with self.assertRaises(DiluteError):
+            parse_quantity("9" * 5000 + " mM")
+        with self.assertRaises(DiluteError):
+            parse_quantity("5 mM\x00")
+        with self.assertRaises(DiluteError):
+            parse_quantity("\x00")
+
+    def test_duplicate_and_trailing_units_refused(self):
+        for text in ("5 mM mM", "5 mM extra", "10x PBS", "5 ug/mL antibody"):
+            with self.subTest(text=text):
+                with self.assertRaises(DiluteError):
+                    parse_quantity(text)
+
+    def test_format_sig_threshold_crossing(self):
+        self.assertEqual(format_sig(999999), "1e+06")
+        self.assertEqual(format_sig(0.000123456), "0.000123")
+
+    def test_fold_junk_refused(self):
+        for text in ("10abc", "10-foldjunk", "1/10/10", "nan-fold",
+                     "inf-fold", "1_0-fold"):
+            with self.subTest(text=text):
+                with self.assertRaises(DiluteError):
+                    parse_fold_dilution(text)
+
+
+class TestJsParity(unittest.TestCase):
+    """The page and the Python tool must refuse and accept together."""
+
+    CORPUS = [
+        "5 mM", "1,5 mM", "٥ mM", "½ mL", "1 1/2 mL", "2.5x10^6 cells/mL",
+        "10^6 CFU/mL", "5 mmol/L", "150% v/v", "0.9% w/v", "5%", "1:10",
+        "5 mm", "0.5 OD", "37 °C", "5 ppm", "1e308 kg", "5 U/mL",
+        "100 IU/mL", "10x", "0.1% v/v", "5 ug/mL", "", "nan", "5 mM\x00",
+    ]
+
+    def test_page_core_matches_python_on_corpus(self):
+        import json
+        import os
+        import shutil
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node not available")
+        here = os.path.dirname(os.path.abspath(__file__))
+        script = (
+            "const fs=require('fs');"
+            "const html=fs.readFileSync(process.argv[1],'utf8');"
+            "const js=html.match(/<script>([\\s\\S]*)<\\/script>/)[1];"
+            "const m={exports:{}};"
+            "new Function('module','exports',js)(m,m.exports);"
+            "const cases=JSON.parse(process.argv[2]);"
+            "const out=cases.map(function(c){try{const q=m.exports."
+            "parseQuantity(c);return {kind:q.kind,value:q.value};}"
+            "catch(e){return {refused:true};}});"
+            "console.log(JSON.stringify(out));"
+        )
+        proc = subprocess.run(
+            [node, "-e", script, os.path.join(here, "index.html"),
+             json.dumps(self.CORPUS)],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_results = json.loads(proc.stdout)
+        for text, js_result in zip(self.CORPUS, js_results):
+            with self.subTest(text=text):
+                try:
+                    quantity = parse_quantity(text)
+                except DiluteError:
+                    self.assertTrue(js_result.get("refused"),
+                                    "JS accepted what Python refused")
+                else:
+                    self.assertEqual(js_result.get("kind"), quantity.kind)
+                    self.assertAlmostEqual(js_result.get("value"),
+                                           quantity.value, places=12)
+
+
 if __name__ == "__main__":
     unittest.main()
