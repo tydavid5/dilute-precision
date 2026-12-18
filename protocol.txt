@@ -1,0 +1,17 @@
+# Dilute sample protocol. One instruction per line.
+# Run: python dilute.py protocol protocol.txt
+# This sample deliberately contains refused and warned lines,
+# so the command exits 2 and every bad line is named by number.
+
+0.9% w/v
+dilute 10 mM -> 1 mM in 100 uL
+dilute 2.5x10^6 cells/mL -> 5x10^5 cells/mL in 10 mL
+serial start 10 mM factor 10-fold steps 3 transfer 100 uL
+ratio 1:10 total
+percent 5% w/v
+mass concentration 1 M mw 180.16 g/mol volume 100 mL
+molarity mass 18.016 g mw 180.16 g/mol volume 100 mL
+dilute 1 M -> 1 uM in 100 uL
+5%
+1:10
+dilute 500 uM -> 1 mM in 100 uL

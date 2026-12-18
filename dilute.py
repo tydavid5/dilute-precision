@@ -902,6 +902,201 @@ def check_protocol_line(text) -> Quantity:
                         warnings)
     return quantity
 
+MAX_PROTOCOL_LINES = 1000
+MAX_PROTOCOL_CHARS = 50000
+MAX_PROTOCOL_LINE_CHARS = 500
+
+
+@dataclass(frozen=True)
+class ProtocolLineResult:
+    number: int
+    text: str
+    status: str
+    message: str
+    warnings: tuple = field(default=())
+
+
+@dataclass(frozen=True)
+class ProtocolReport:
+    lines: tuple = field(default=())
+
+    @property
+    def passed(self) -> int:
+        return sum(1 for line in self.lines if line.status == "PASS")
+
+    @property
+    def warned(self) -> int:
+        return sum(1 for line in self.lines if line.status == "WARN")
+
+    @property
+    def refused(self) -> int:
+        return sum(1 for line in self.lines if line.status == "REFUSED")
+
+    @property
+    def checked(self) -> int:
+        return len(self.lines)
+
+    @property
+    def ok(self) -> bool:
+        return self.refused == 0
+
+
+def _split_keyword_fields(rest, keywords, line):
+    """Split 'start 10 mM factor 10-fold' style fields by keyword."""
+    pattern = r"(?i)\b(" + "|".join(keywords) + r")\b"
+    parts = re.split(pattern, rest)
+    # re.split with one group gives [before, key, value, key, value, ...]
+    if parts[0].strip():
+        raise DiluteError("cannot parse protocol line " + _short(line)
+                          + ". Expected fields: " + ", ".join(keywords) + ".")
+    fields = {}
+    for index in range(1, len(parts), 2):
+        key = parts[index].lower()
+        value = parts[index + 1].strip() if index + 1 < len(parts) else ""
+        if key in fields:
+            raise DiluteError("protocol line repeats field '" + key
+                              + "', refused rather than guessing which one")
+        if not value:
+            raise DiluteError("protocol field '" + key + "' has no value")
+        fields[key] = value
+    missing = [key for key in keywords if key not in fields]
+    if missing:
+        raise DiluteError("protocol line is missing field(s): "
+                          + ", ".join(missing))
+    return fields
+
+
+def _check_one_protocol_line(line):
+    """Return (message, warnings) or raise DiluteError."""
+    text = line.strip()
+    lowered = text.lower()
+    if lowered.startswith("check "):
+        text = text[6:].strip()
+        lowered = text.lower()
+    if lowered.startswith("dilute "):
+        rest = text[7:].strip()
+        arrow = "->" if "->" in rest else ("\u2192" if "\u2192" in rest else None)
+        if arrow is None:
+            raise DiluteError(
+                "dilute line needs an arrow, for example "
+                "'dilute 10 mM -> 1 mM in 100 uL'")
+        stock, tail = [part.strip() for part in rest.split(arrow, 1)]
+        match = re.match(r"(?is)^(.+?)\s+in\s+(.+)$", tail)
+        if not match:
+            raise DiluteError(
+                "dilute line needs a final volume, for example "
+                "'dilute 10 mM -> 1 mM in 100 uL'")
+        target, volume = match.group(1).strip(), match.group(2).strip()
+        mw = None
+        mw_match = re.match(r"(?is)^(.+?)\s+mw\s+(.+)$", volume)
+        if mw_match:
+            volume, mw = mw_match.group(1).strip(), mw_match.group(2).strip()
+        result = solve_dilution(c1=stock, c2=target, v2=volume, mw=mw)
+        message = ("pipette " + format_sig(result.stock_volume_ul)
+                   + " uL stock, add " + format_sig(result.diluent_volume_ul)
+                   + " uL diluent, " + format_sig(result.dilution_factor)
+                   + "-fold")
+        return message, tuple(result.warnings)
+    if lowered.startswith("serial "):
+        fields = _split_keyword_fields(
+            text[7:].strip(), ("start", "factor", "steps", "transfer"), line)
+        steps_text = fields["steps"]
+        if not re.fullmatch(r"[0-9]+", steps_text):
+            raise DiluteError("serial steps must be a whole number, got "
+                              + _short(steps_text))
+        plan = plan_serial(fields["start"], fields["factor"],
+                           int(steps_text), fields["transfer"])
+        warnings = []
+        for step in plan:
+            warnings.extend(step.warnings)
+        message = (str(len(plan)) + " tubes, last "
+                   + plan[-1].concentration.describe() + ", transfer "
+                   + format_sig(plan[0].transfer_ul) + " uL into "
+                   + format_sig(plan[0].diluent_ul) + " uL diluent each step")
+        return message, tuple(dict.fromkeys(warnings))
+    if lowered.startswith("percent "):
+        converted = percent_wv_to_mass_conc(text[8:].strip())
+        return converted.describe(), ()
+    if lowered.startswith("ratio "):
+        rest = text[6:].strip()
+        match = re.match(r"(?is)^(\S+)(?:\s+(total|plus))?$", rest)
+        if not match:
+            raise DiluteError(
+                "ratio line looks like 'ratio 1:10 total' or "
+                "'ratio 1:10 plus'. Without the convention it is refused.")
+        factor = parse_ratio(match.group(1),
+                             mode=match.group(2).lower() if match.group(2) else None)
+        return format_sig(factor) + "-fold dilution", ()
+    if lowered.startswith("mass "):
+        fields = _split_keyword_fields(
+            text[5:].strip(), ("concentration", "mw", "volume"), line)
+        mass = mass_needed(fields["concentration"], fields["mw"],
+                           fields["volume"])
+        return "weigh " + format_sig(mass.value, sig=5) + " mg", ()
+    if lowered.startswith("molarity "):
+        fields = _split_keyword_fields(
+            text[9:].strip(), ("mass", "mw", "volume"), line)
+        molar = molarity_from_mass(fields["mass"], fields["mw"],
+                                   fields["volume"])
+        return format_sig(molar.value * 1000.0) + " mM", ()
+    if ":" in text and re.fullmatch(r"[0-9.]+\s*:\s*[0-9.]+", text):
+        # Bare ratio quantity line, refused for ambiguity by parse_ratio.
+        parse_ratio(text)
+    quantity = check_protocol_line(text)
+    message = quantity.describe() + " (" + quantity.kind + ")"
+    if quantity.kind == "percent_wv":
+        message += ", " + format_sig(quantity.value * 10) + " mg/mL"
+    return message, tuple(quantity.warnings)
+
+
+def check_protocol(text) -> ProtocolReport:
+    """Check a whole protocol, one instruction per line.
+
+    Blank lines and lines starting with # are skipped. Supported lines:
+    a bare quantity (0.9% w/v), dilute 10 mM -> 1 mM in 100 uL,
+    serial start 10 mM factor 10-fold steps 3 transfer 100 uL,
+    percent 5% w/v, ratio 1:10 total, ratio 1:10 plus,
+    mass concentration 1 M mw 180.16 g/mol volume 100 mL, and
+    molarity mass 18.016 g mw 180.16 g/mol volume 100 mL.
+    Every checked line reports PASS, WARN or REFUSED with its line
+    number. One bad line never hides the rest of the protocol.
+    """
+    if not isinstance(text, str):
+        raise DiluteError("protocol must be text, got " + _short(text))
+    if len(text) > MAX_PROTOCOL_CHARS:
+        raise DiluteError(
+            "protocol is " + str(len(text)) + " characters, over the "
+            + str(MAX_PROTOCOL_CHARS) + " character limit. Split it and "
+            "check it in parts, refused rather than truncated.")
+    raw_lines = text.splitlines()
+    if len(raw_lines) > MAX_PROTOCOL_LINES:
+        raise DiluteError(
+            "protocol has " + str(len(raw_lines)) + " lines, over the "
+            + str(MAX_PROTOCOL_LINES) + " line limit. Split it and check "
+            "it in parts, refused rather than truncated.")
+    results = []
+    for number, raw in enumerate(raw_lines, start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if len(raw) > MAX_PROTOCOL_LINE_CHARS:
+            results.append(ProtocolLineResult(
+                number, line[:80] + "...", "REFUSED",
+                "line is " + str(len(raw)) + " characters, over the "
+                + str(MAX_PROTOCOL_LINE_CHARS) + " character limit"))
+            continue
+        try:
+            message, warnings = _check_one_protocol_line(line)
+        except DiluteError as error:
+            results.append(ProtocolLineResult(number, line, "REFUSED",
+                                              str(error)))
+        else:
+            status = "WARN" if warnings else "PASS"
+            results.append(ProtocolLineResult(number, line, status,
+                                              message, warnings))
+    return ProtocolReport(tuple(results))
+
+
 
 def _print_warnings(warnings) -> None:
     for warning in warnings:
@@ -947,6 +1142,10 @@ def main(argv=None) -> int:
     p.add_argument("ratio")
     p.add_argument("mode", choices=["total", "plus"])
 
+    p = sub.add_parser("protocol",
+                       help="check a whole protocol file, one line each")
+    p.add_argument("path", help="protocol file path, or - for stdin")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -986,6 +1185,34 @@ def main(argv=None) -> int:
             factor = parse_ratio(args.ratio, mode=args.mode)
             print(args.ratio + " (" + args.mode + ") = "
                   + format_sig(factor) + "-fold dilution")
+        elif args.command == "protocol":
+            if args.path == "-":
+                protocol_text = sys.stdin.read()
+            else:
+                try:
+                    with open(args.path, "r", encoding="utf-8") as handle:
+                        protocol_text = handle.read()
+                except OSError as error:
+                    print("REFUSED: cannot read protocol file "
+                          + repr(args.path) + ": " + error.strerror,
+                          file=sys.stderr)
+                    return 2
+                except UnicodeDecodeError:
+                    print("REFUSED: protocol file " + repr(args.path)
+                          + " is not valid UTF-8 text", file=sys.stderr)
+                    return 2
+            report = check_protocol(protocol_text)
+            for entry in report.lines:
+                print("line " + str(entry.number) + " " + entry.status
+                      + ": " + entry.text + "  =>  " + entry.message)
+                for warning in entry.warnings:
+                    print("  WARNING: " + warning)
+            print("summary: " + str(report.passed) + " pass, "
+                  + str(report.warned) + " warn, "
+                  + str(report.refused) + " refused, "
+                  + str(report.checked) + " checked")
+            if report.refused:
+                return 2
     except DiluteError as error:
         print("REFUSED: " + str(error), file=sys.stderr)
         return 2

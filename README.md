@@ -1,13 +1,15 @@
 # Dilute
 
+[![tests](https://github.com/tydavid5/dilute-precision/actions/workflows/tests.yml/badge.svg)](https://github.com/tydavid5/dilute-precision/actions/workflows/tests.yml)
+
 A dilution mistake rarely looks like a mistake, it looks like a normal protocol line, and the experiment fails three days later for a reason nobody can trace.
 
 Dilute is a lab dilution and concentration checker built for the Code Olympics Winter Championship Precision lane. It parses messy protocol quantities, solves dilution maths, plans serial dilutions, and refuses loudly when an instruction is impossible, ambiguous, or outside pipetting reality. Refusal is the feature. A calculator that guesses at "5%" or "1:10" is worse than no calculator, because it turns an unclear protocol into a confident wrong solution.
 
 ## Judge path, five minutes
 
-1. Open the live demo below. Tap the protocol lines at the bottom, especially "add 5%" and "dilute 1:10", and watch the red REFUSED stamp. Then tap the cells line and watch the tube rack fade.
-2. Run `python -m unittest`. One command, no dependencies, 122 tests. One test runs the page core under Node and checks it accepts and refuses exactly what the Python tool does on a hostile corpus.
+1. Open the live demo below. Open the Protocol tab, load the sample protocol, and watch every line get PASS, WARN or REFUSED with its line number while the interlock trips on the bad lines. Then tap the calibration lines at the bottom, especially "add 5%" and "dilute 1:10".
+2. Run `python -m unittest`. One command, no dependencies, 135 tests. One test runs the page core under Node and checks it accepts and refuses exactly what the Python tool does on a hostile corpus.
 3. Cheat from the terminal: `python dilute.py check "5%"`, `python dilute.py check "1,5 mM"`, `python dilute.py dilute "150% v/v" "10% v/v" "100 uL"`. Each one refuses with the fix in the message.
 4. Read "What it refuses, and why" below. That list is the product.
 
@@ -24,6 +26,8 @@ python dilute.py percent "5% w/v"
 python dilute.py ratio "1:10" total
 python dilute.py check "5 mM"
 python dilute.py dilute "2.5x10^6 cells/mL" "5x10^5 cells/mL" "10 mL"
+python dilute.py protocol protocol.txt
+cat protocol.txt | python dilute.py protocol -
 ```
 
 Example output:
@@ -36,9 +40,40 @@ final volume: 100 uL
 dilution factor: 10
 ```
 
+## Batch protocol checking
+
+Paste a whole protocol, one instruction per line, and every line gets a verdict with its line number. One bad line never hides the rest. The sample in protocol.txt deliberately contains warned and refused lines, so it exits 2.
+
+```bash
+python dilute.py protocol protocol.txt
+```
+
+```text
+line 6 PASS: 0.9% w/v  =>  0.9 % w/v (percent_wv), 9 mg/mL
+line 7 PASS: dilute 10 mM -> 1 mM in 100 uL  =>  pipette 10 uL stock, add 90 uL diluent, 10-fold
+line 15 REFUSED: 5%  =>  '5%' gives a percent with no basis...
+summary: 7 pass, 2 warn, 3 refused, 12 checked
+```
+
+Supported lines, blank lines and hash comments skipped:
+
+```text
+0.9% w/v
+dilute 10 mM -> 1 mM in 100 uL
+dilute 10 mg/mL -> 1 mM in 1 mL mw 180.16 g/mol
+serial start 10 mM factor 10-fold steps 3 transfer 100 uL
+percent 5% w/v
+ratio 1:10 total
+ratio 1:10 plus
+mass concentration 1 M mw 180.16 g/mol volume 100 mL
+molarity mass 18.016 g mw 180.16 g/mol volume 100 mL
+```
+
+Exit code is 2 if any line is refused, else 0, so it drops into a script or a pre-commit check. In Python, check_protocol(text) returns a report with per line status, message and warnings plus pass, warn and refused counts. Caps are loud, never silent truncation: 1000 lines, 50000 characters, 500 characters per line. The live demo Protocol tab runs the same grammar in the page, and a parity test keeps the page and Python verdicts identical on a mixed protocol.
+
 ## Live demo
 
-Live demo: https://dilute-precision.vercel.app . You can also open index.html in any browser. It is a single file with no external assets, so it also works offline from a clean checkout. The page mirrors the Python rules for the dilution solver, protocol line checks, and serial plans, and its protocol lines at the bottom run the cheat tests in one click, including the bare percent, the ambiguous ratio, concentrating by dilution, cell seeding maths, and the unpipettable volume warning. The tube rack fades from stock colour to target colour by the dilution factor, and a refusal shows as a red bench stamp.
+Live demo: https://dilute-precision.vercel.app . You can also open index.html in any browser. It is a single file with no external assets, so it also works offline from a clean checkout. The page mirrors the Python rules for the dilution solver, protocol line checks, and serial plans, and its Protocol tab checks a pasted protocol line by line with a sample button, and its calibration lines at the bottom run the cheat tests in one click, including the bare percent, the ambiguous ratio, concentrating by dilution, cell seeding maths, and the unpipettable volume warning. The 96-well plate fades from stock colour to target colour by the dilution factor, and a refusal trips the red interlock lamp.
 
 ## Run the tests
 
@@ -48,7 +83,7 @@ One command, no dependencies:
 python -m unittest
 ```
 
-The suite covers parsing, unit traps, ambiguity refusal, hostile input, overflow and underflow refusal, unicode digits and fractions, decimal commas, cell and CFU counts, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, the command line itself, and page to Python parity under Node. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
+The suite covers batch protocol checking, parsing, unit traps, ambiguity refusal, hostile input, overflow and underflow refusal, unicode digits and fractions, decimal commas, cell and CFU counts, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, the command line itself, and page to Python parity under Node. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
 
 ## What it understands
 
@@ -93,7 +128,7 @@ WARNING: stock volume is 0.0001 uL, below 0.5 uL. Most pipettes cannot deliver t
 ## Library use
 
 ```python
-from dilute import solve_dilution, plan_serial, mass_needed
+from dilute import check_protocol, solve_dilution, plan_serial, mass_needed
 
 result = solve_dilution(c1="10 mM", c2="1 mM", v2="100 uL")
 print(result.stock_volume_ul, result.diluent_volume_ul, result.warnings)
@@ -103,6 +138,10 @@ for step in plan:
     print(step.step, step.concentration.describe())
 
 print(mass_needed("1 M", "180.16 g/mol", "100 mL").value, "mg")
+
+report = check_protocol("0.9% w/v\n5%\n")
+for line in report.lines:
+    print(line.number, line.status, line.message)
 ```
 
 solve_dilution accepts exactly one unknown among c1, v1, c2, v2 and solves for it, so the same function answers how much stock, how much final volume, what stock concentration, or what final concentration.

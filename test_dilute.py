@@ -9,6 +9,7 @@ import dilute
 from dilute import (
     AmbiguousError,
     DiluteError,
+    check_protocol,
     check_protocol_line,
     convert_concentration,
     format_sig,
@@ -749,6 +750,154 @@ class TestHostileJudgeRound(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(DiluteError):
                     parse_fold_dilution(text)
+
+
+class TestBatchProtocol(unittest.TestCase):
+    """Whole protocol checking, one verdict per line."""
+
+    def test_batch_mixed_protocol_counts_and_line_numbers(self):
+        report = check_protocol(
+            "# heading\n"
+            "\n"
+            "0.9% w/v\n"
+            "dilute 10 mM -> 1 mM in 100 uL\n"
+            "5%\n"
+            "0.2 uL\n")
+        self.assertEqual([line.number for line in report.lines], [3, 4, 5, 6])
+        self.assertEqual([line.status for line in report.lines],
+                         ["PASS", "PASS", "REFUSED", "WARN"])
+        self.assertEqual((report.passed, report.warned, report.refused,
+                          report.checked), (2, 1, 1, 4))
+        self.assertFalse(report.ok)
+        self.assertIn("pipette 10 uL stock", report.lines[1].message)
+
+    def test_batch_all_supported_line_forms(self):
+        report = check_protocol("\n".join([
+            "serial start 10 mM factor 10-fold steps 3 transfer 100 uL",
+            "percent 5% w/v",
+            "ratio 1:10 total",
+            "ratio 1:10 plus",
+            "mass concentration 1 M mw 180.16 g/mol volume 100 mL",
+            "molarity mass 18.016 g mw 180.16 g/mol volume 100 mL",
+            "dilute 10 mg/mL -> 1 mM in 1 mL mw 180.16 g/mol",
+            "check 2.5x10^6 cells/mL",
+        ]))
+        self.assertEqual(report.refused, 0, [line.message for line in report.lines])
+        self.assertEqual(report.passed, 8)
+        self.assertTrue(report.ok)
+
+    def test_batch_one_bad_line_never_hides_the_rest(self):
+        report = check_protocol("5%\n10 mM\n1:10\n0.9% w/v\n")
+        self.assertEqual([line.status for line in report.lines],
+                         ["REFUSED", "PASS", "REFUSED", "PASS"])
+
+    def test_batch_hostile_lines_refused_by_number(self):
+        report = check_protocol("\n".join([
+            "dilute 500 uM -> 1 mM in 100 uL",
+            "dilute 10 mM 1 mM in 100 uL",
+            "ratio 1:10",
+            "serial start 10 mM factor 1:10 steps 3 transfer 100 uL",
+            "mass concentration 1 M volume 100 mL",
+            "5 mm",
+            "1,5 mM",
+            "dilute 150% v/v -> 10% v/v in 100 uL",
+        ]))
+        self.assertEqual(report.refused, 8)
+        self.assertEqual([line.number for line in report.lines],
+                         list(range(1, 9)))
+
+    def test_batch_empty_and_comment_only(self):
+        for text in ("", "\n\n", "# only a comment\n  # another\n"):
+            with self.subTest(text=text):
+                report = check_protocol(text)
+                self.assertEqual(report.checked, 0)
+                self.assertTrue(report.ok)
+
+    def test_batch_huge_line_capped_not_echoed(self):
+        report = check_protocol("9" * 5000 + " mM\n10 mM\n")
+        self.assertEqual(report.lines[0].status, "REFUSED")
+        self.assertLess(len(report.lines[0].text), 100)
+        self.assertEqual(report.lines[1].status, "PASS")
+
+    def test_batch_too_many_lines_and_chars_refused_wholesale(self):
+        with self.assertRaises(DiluteError):
+            check_protocol("10 mM\n" * 1001)
+        with self.assertRaises(DiluteError):
+            check_protocol("x" * 50001)
+        with self.assertRaises(DiluteError):
+            check_protocol(None)
+
+    def test_batch_warn_for_unpipettable_dilution(self):
+        report = check_protocol("dilute 1 M -> 1 uM in 100 uL\n")
+        self.assertEqual(report.lines[0].status, "WARN")
+        self.assertTrue(report.lines[0].warnings)
+
+    def test_batch_sample_file_has_good_bad_and_warn(self):
+        import os
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "protocol.txt"),
+                  encoding="utf-8") as handle:
+            report = check_protocol(handle.read())
+        self.assertGreater(report.passed, 0)
+        self.assertGreater(report.warned, 0)
+        self.assertGreater(report.refused, 0)
+
+    def test_cli_protocol_file_exit_2_and_summary(self):
+        proc = subprocess.run(
+            [sys.executable, "dilute.py", "protocol", "protocol.txt"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("REFUSED", proc.stdout)
+        self.assertIn("summary:", proc.stdout)
+        self.assertIn("checked", proc.stdout)
+
+    def test_cli_protocol_stdin_clean_exit_0(self):
+        proc = subprocess.run(
+            [sys.executable, "dilute.py", "protocol", "-"],
+            input="# clean\n0.9% w/v\ndilute 10 mM -> 1 mM in 100 uL\n",
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("2 pass, 0 warn, 0 refused, 2 checked", proc.stdout)
+
+    def test_cli_protocol_missing_file_refused(self):
+        proc = subprocess.run(
+            [sys.executable, "dilute.py", "protocol", "no-such-file.txt"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("REFUSED", proc.stderr)
+
+    def test_batch_js_parity_on_protocol(self):
+        import json
+        import os
+        import shutil
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node not available")
+        here = os.path.dirname(os.path.abspath(__file__))
+        protocol = ("# head\n0.9% w/v\ndilute 10 mM -> 1 mM in 100 uL\n"
+                    "5%\n1:10\nratio 1:10 plus\n0.2 uL\n"
+                    "serial start 10 mM factor 10-fold steps 2 "
+                    "transfer 100 uL\n"
+                    "mass concentration 1 M mw 180.16 g/mol "
+                    "volume 100 mL\n")
+        script = (
+            "const fs=require('fs');"
+            "const html=fs.readFileSync(process.argv[1],'utf8');"
+            "const js=html.match(/<script>([\\s\\S]*)<\\/script>/)[1];"
+            "const m={exports:{}};"
+            "new Function('module','exports',js)(m,m.exports);"
+            "const r=m.exports.checkProtocol(process.argv[2]);"
+            "console.log(JSON.stringify(r.lines.map(function(l){"
+            "return [l.number,l.status];})));"
+        )
+        proc = subprocess.run(
+            [node, "-e", script, os.path.join(here, "index.html"), protocol],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_lines = [tuple(pair) for pair in json.loads(proc.stdout)]
+        py_lines = [(line.number, line.status)
+                    for line in check_protocol(protocol).lines]
+        self.assertEqual(js_lines, py_lines)
 
 
 class TestJsParity(unittest.TestCase):

@@ -55,7 +55,7 @@
     color: #7e93ab; text-transform: uppercase; margin-bottom: 12px;
     display: flex; justify-content: space-between; gap: 10px; }
   .panel-label .cy { color: #22d3ee; }
-  .modes { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1px solid #26374d;
+  .modes { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; border: 1px solid #26374d;
     border-radius: 9px; overflow: hidden; margin-bottom: 16px; background: #070d16; }
   .tab { appearance: none; background: transparent; border: 0; cursor: pointer; min-height: 46px;
     font-family: "Consolas", monospace; font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase;
@@ -63,7 +63,7 @@
   .tab + .tab { border-left: 1px solid #1d2c42; }
   .tab[aria-selected="true"] { background: linear-gradient(180deg, #12303e, #0c2431); color: #67e8f9;
     box-shadow: inset 0 -2px 0 #22d3ee; }
-  .tab:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+  .tab:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
   .dial { margin-bottom: 13px; }
   .dial label { display: block; font-family: "Consolas", monospace; font-size: 10.5px;
     letter-spacing: 2px; text-transform: uppercase; color: #7e93ab; margin-bottom: 6px; }
@@ -75,6 +75,30 @@
   .ticks { height: 7px; margin-top: 5px; opacity: 0.55;
     background: repeating-linear-gradient(90deg, #2b405c 0 1px, transparent 1px 14px); }
   .hint { font-size: 13px; line-height: 1.5; color: #7e93ab; margin: 2px 0 13px; }
+  .dial textarea { width: 100%; min-height: 230px; padding: 11px 13px; resize: vertical;
+    font-family: "Consolas", "SF Mono", monospace; font-size: 14.5px; line-height: 1.65;
+    color: #a5f3fc; background: #050b13; border: 1px solid #26374d; border-radius: 8px;
+    box-shadow: inset 0 2px 8px rgba(0,0,0,0.75), inset 0 0 0 1px rgba(34,211,238,0.05); }
+  .sample-btn { width: 100%; min-height: 44px; cursor: pointer; margin-bottom: 10px;
+    background: linear-gradient(180deg, #0e1a2a, #0a1320); border: 1px solid #26374d;
+    border-radius: 8px; color: #a5f3fc; font-family: "Consolas", monospace;
+    font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;
+    box-shadow: 0 3px 0 #05090f, inset 0 1px 0 rgba(219,231,243,0.07); }
+  .sample-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #05090f; }
+  .proto-line { padding: 9px 0; border-bottom: 1px dashed #17324a; }
+  .proto-line .head { display: flex; gap: 10px; align-items: baseline; }
+  .proto-line .no { font-family: "Consolas", monospace; font-size: 11px; color: #7e93ab;
+    min-width: 44px; letter-spacing: 1px; }
+  .proto-line .st { font-family: "Consolas", monospace; font-size: 11px; font-weight: 800;
+    letter-spacing: 1.6px; min-width: 66px; }
+  .proto-line .st.pass { color: #67e8f9; } .proto-line .st.warn-st { color: #fbbf24; }
+  .proto-line .st.refused-st { color: #fb7185; }
+  .proto-line .src { font-family: "Consolas", monospace; font-size: 13.5px; color: #dbe7f3;
+    overflow-wrap: anywhere; }
+  .proto-line .msg { font-size: 13.5px; line-height: 1.55; color: #a9bccd;
+    margin: 4px 0 0 54px; overflow-wrap: anywhere; }
+  .proto-line .msg.bad { color: #fda4af; }
+  .proto-line .warn { margin-left: 54px; }
   .run { width: 100%; min-height: 54px; cursor: pointer; border: 0; border-radius: 9px;
     background: linear-gradient(180deg, #2dd4ee, #0e9db8); color: #03202a;
     font-family: "Consolas", monospace; font-size: 15px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase;
@@ -140,7 +164,14 @@
     .lede { font-size: 14.5px; padding: 13px 4px 2px; }
     .console { grid-template-columns: minmax(0, 1fr); gap: 14px; }
     .deck, .readout-wrap { padding: 14px 13px; }
+    .modes { grid-template-columns: 1fr 1fr; }
+    .tab:nth-child(3) { border-left: 0; }
+    .tab:nth-child(n+3) { border-top: 1px solid #1d2c42; }
     .dial input { font-size: 18px; min-height: 50px; }
+    .dial textarea { min-height: 200px; font-size: 13.5px; }
+    .proto-line .msg, .proto-line .warn { margin-left: 0; }
+    .proto-line .no { min-width: 38px; }
+    .proto-line .st { min-width: 60px; }
     .out .big { font-size: 19px; }
     .wells { gap: 3.5px; }
     .plate { padding: 10px 9px 8px; }
@@ -183,6 +214,7 @@
         <button class="tab" role="tab" id="tab-dilute" aria-selected="true" type="button">Dilute</button>
         <button class="tab" role="tab" id="tab-check" aria-selected="false" type="button">Check line</button>
         <button class="tab" role="tab" id="tab-serial" aria-selected="false" type="button">Serial</button>
+        <button class="tab" role="tab" id="tab-protocol" aria-selected="false" type="button">Protocol</button>
       </div>
 
       <form id="form-dilute" autocomplete="off">
@@ -206,6 +238,13 @@
         <div class="dial"><label for="s-steps">Steps</label><input id="s-steps" value="3" inputmode="numeric"><div class="ticks"></div></div>
         <div class="dial"><label for="s-transfer">Transfer volume</label><input id="s-transfer" value="100 uL"><div class="ticks"></div></div>
         <button class="run" type="submit">Plan</button>
+      </form>
+
+      <form id="form-protocol" autocomplete="off" hidden>
+        <div class="dial"><label for="protocol-text">Whole protocol, one line each</label><textarea id="protocol-text" spellcheck="false" placeholder="# comment lines start with a hash&#10;0.9% w/v&#10;dilute 10 mM -&gt; 1 mM in 100 uL"></textarea><div class="ticks"></div></div>
+        <p class="hint">Lines: a bare quantity, dilute 10 mM -&gt; 1 mM in 100 uL, serial start 10 mM factor 10-fold steps 3 transfer 100 uL, percent 5% w/v, ratio 1:10 total, mass concentration 1 M mw 180.16 g/mol volume 100 mL. Every line gets PASS, WARN or REFUSED with its line number.</p>
+        <button class="sample-btn" type="button" id="protocol-sample">Load sample protocol</button>
+        <button class="run" type="submit">Check protocol</button>
       </form>
     </section>
 
@@ -239,7 +278,7 @@
   </section>
 
   <footer>
-    <p>Same rules as the Python tool in this repository. Run <code>python -m unittest</code> for the full suite, 122 tests including a page to Python parity corpus, standard library only. One file, no external assets, works offline.</p>
+    <p>Same rules as the Python tool in this repository. Run <code>python -m unittest</code> for the full suite, 135 tests including a page to Python parity corpus, standard library only. One file, no external assets, works offline.</p>
     <p style="margin-top:7px">Limits, plainly: percent w/w needs density, OD needs a calibration curve, volumes are assumed to add, pipette thresholds are bench guidance, not a calibration certificate.</p>
   </footer>
 </div>
@@ -642,17 +681,189 @@ function checkLine(text) {
   return { quantity: q, extra: extra, warnings: warnings };
 }
 
+function parseRatio(text, mode) {
+  var raw = guardInput(String(text), "ratio").trim();
+  var m = raw.match(/^([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\s*:\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)$/);
+  if (!m) fail("cannot parse ratio " + shortText(text) + ", expected a form like 1:10");
+  var a = parseFloat(m[1]), b = parseFloat(m[2]);
+  checkNumber(a, "ratio first part"); checkNumber(b, "ratio second part");
+  if (mode !== "total" && mode !== "plus") {
+    fail("ratio " + shortText(text) + " is ambiguous: it can mean " + a +
+      " part in " + b + " parts total, or " + a + " part plus " + b +
+      " parts diluent. State the convention, total or plus.");
+  }
+  var factor = mode === "total" ? b / a : (a + b) / a;
+  finiteResult(factor, "dilution factor");
+  if (factor < 1) fail("ratio " + shortText(text) + " gives a factor below 1, that is a concentration step, not a dilution");
+  return factor;
+}
+
+function massNeeded(concText, mwText, volumeText) {
+  var conc = asQuantity(concText, ["molar"], "concentration");
+  var mw = asQuantity(mwText, ["molecular_weight"], "molecular weight").value;
+  var volumeUl = asQuantity(volumeText, ["volume"], "volume").value;
+  var grams = conc.value * (volumeUl / 1e6) * mw;
+  return { kind: "mass", value: finiteResult(grams * 1000, "mass to weigh") };
+}
+
+function molarityFromMass(massText, mwText, volumeText) {
+  var massMg = asQuantity(massText, ["mass"], "mass").value;
+  var mw = asQuantity(mwText, ["molecular_weight"], "molecular weight").value;
+  var volumeUl = asQuantity(volumeText, ["volume"], "volume").value;
+  var moles = (massMg / 1000) / mw;
+  return { kind: "molar", value: finiteResult(moles / (volumeUl / 1e6), "molarity") };
+}
+
+var MAX_PROTOCOL_LINES = 1000;
+var MAX_PROTOCOL_CHARS = 50000;
+var MAX_PROTOCOL_LINE_CHARS = 500;
+
+function splitKeywordFields(rest, keywords, line) {
+  var pattern = new RegExp("\\b(" + keywords.join("|") + ")\\b", "i");
+  var parts = rest.split(pattern);
+  if (parts[0].trim()) {
+    fail("cannot parse protocol line " + shortText(line) +
+      ". Expected fields: " + keywords.join(", ") + ".");
+  }
+  var fields = {};
+  for (var i = 1; i < parts.length; i += 2) {
+    var key = parts[i].toLowerCase();
+    var value = (parts[i + 1] || "").trim();
+    if (key in fields) fail("protocol line repeats field '" + key + "', refused rather than guessing which one");
+    if (!value) fail("protocol field '" + key + "' has no value");
+    fields[key] = value;
+  }
+  var missing = keywords.filter(function (k) { return !(k in fields); });
+  if (missing.length) fail("protocol line is missing field(s): " + missing.join(", "));
+  return fields;
+}
+
+function checkOneProtocolLine(line) {
+  var text = line.trim();
+  var lowered = text.toLowerCase();
+  if (lowered.indexOf("check ") === 0) { text = text.slice(6).trim(); lowered = text.toLowerCase(); }
+  if (lowered.indexOf("dilute ") === 0) {
+    var rest = text.slice(7).trim();
+    var arrow = rest.indexOf("->") >= 0 ? "->" : (rest.indexOf("\u2192") >= 0 ? "\u2192" : null);
+    if (!arrow) fail("dilute line needs an arrow, for example 'dilute 10 mM -> 1 mM in 100 uL'");
+    var bits = rest.split(arrow);
+    var stock = bits[0].trim();
+    var tail = bits.slice(1).join(arrow).trim();
+    var m = tail.match(/^(.+?)\s+in\s+(.+)$/i);
+    if (!m) fail("dilute line needs a final volume, for example 'dilute 10 mM -> 1 mM in 100 uL'");
+    var target = m[1].trim(), volume = m[2].trim(), mw = "";
+    var mwMatch = volume.match(/^(.+?)\s+mw\s+(.+)$/i);
+    if (mwMatch) { volume = mwMatch[1].trim(); mw = mwMatch[2].trim(); }
+    var r = solveDilution(stock, target, volume, mw);
+    return { message: "pipette " + formatSig(r.stockVolumeUl) + " uL stock, add " +
+      formatSig(r.diluentVolumeUl) + " uL diluent, " + formatSig(r.dilutionFactor) + "-fold",
+      warnings: r.warnings, factor: r.dilutionFactor,
+      firstLabel: stock, lastLabel: target };
+  }
+  if (lowered.indexOf("serial ") === 0) {
+    var f = splitKeywordFields(text.slice(7).trim(),
+      ["start", "factor", "steps", "transfer"], line);
+    var plan = planSerial(f.start, f.factor, f.steps, f.transfer);
+    var last = plan.plan[plan.plan.length - 1];
+    return { message: plan.plan.length + " tubes, last " + describe(last.concentration) +
+      ", transfer " + formatSig(plan.plan[0].transferUl) + " uL into " +
+      formatSig(plan.plan[0].diluentUl) + " uL diluent each step",
+      warnings: plan.warnings,
+      factor: Math.pow(parseFold(f.factor), plan.plan.length),
+      firstLabel: f.start, lastLabel: describe(last.concentration) };
+  }
+  if (lowered.indexOf("percent ") === 0) {
+    var q = asQuantity(text.slice(8).trim(), ["percent_wv"], "percent w/v");
+    return { message: formatSig(finiteResult(q.value * 10, "mass concentration")) + " mg/mL",
+      warnings: [] };
+  }
+  if (lowered.indexOf("ratio ") === 0) {
+    var rm = text.slice(6).trim().match(/^(\S+)(?:\s+(total|plus))?$/i);
+    if (!rm) fail("ratio line looks like 'ratio 1:10 total' or 'ratio 1:10 plus'. Without the convention it is refused.");
+    var factor = parseRatio(rm[1], rm[2] ? rm[2].toLowerCase() : null);
+    return { message: formatSig(factor) + "-fold dilution", warnings: [], factor: factor,
+      firstLabel: rm[1], lastLabel: formatSig(factor) + "-fold" };
+  }
+  if (lowered.indexOf("mass ") === 0) {
+    var mf = splitKeywordFields(text.slice(5).trim(),
+      ["concentration", "mw", "volume"], line);
+    var mass = massNeeded(mf.concentration, mf.mw, mf.volume);
+    return { message: "weigh " + formatSig(mass.value, 5) + " mg", warnings: [] };
+  }
+  if (lowered.indexOf("molarity ") === 0) {
+    var of = splitKeywordFields(text.slice(9).trim(),
+      ["mass", "mw", "volume"], line);
+    var molar = molarityFromMass(of.mass, of.mw, of.volume);
+    return { message: formatSig(molar.value * 1000) + " mM", warnings: [] };
+  }
+  var checked = checkLine(text);
+  var message = describe(checked.quantity) + " (" + checked.quantity.kind + ")";
+  if (checked.quantity.kind === "percent_wv") {
+    message += ", " + formatSig(checked.quantity.value * 10) + " mg/mL";
+  }
+  return { message: message, warnings: checked.warnings };
+}
+
+function checkProtocol(text) {
+  if (typeof text !== "string") fail("protocol must be text");
+  if (text.length > MAX_PROTOCOL_CHARS) {
+    fail("protocol is " + text.length + " characters, over the " +
+      MAX_PROTOCOL_CHARS + " character limit. Split it and check it in " +
+      "parts, refused rather than truncated.");
+  }
+  var rawLines = text.split(/\r\n|\r|\n/);
+  if (rawLines.length > MAX_PROTOCOL_LINES) {
+    fail("protocol has " + rawLines.length + " lines, over the " +
+      MAX_PROTOCOL_LINES + " line limit. Split it and check it in parts, " +
+      "refused rather than truncated.");
+  }
+  var lines = [];
+  rawLines.forEach(function (raw, index) {
+    var line = raw.trim();
+    if (!line || line.charAt(0) === "#") return;
+    if (raw.length > MAX_PROTOCOL_LINE_CHARS) {
+      lines.push({ number: index + 1, text: line.slice(0, 80) + "...",
+        status: "REFUSED", warnings: [],
+        message: "line is " + raw.length + " characters, over the " +
+          MAX_PROTOCOL_LINE_CHARS + " character limit" });
+      return;
+    }
+    try {
+      var result = checkOneProtocolLine(line);
+      lines.push({ number: index + 1, text: line,
+        status: result.warnings.length ? "WARN" : "PASS",
+        message: result.message, warnings: result.warnings,
+        factor: result.factor, firstLabel: result.firstLabel,
+        lastLabel: result.lastLabel });
+    } catch (e) {
+      lines.push({ number: index + 1, text: line, status: "REFUSED",
+        message: e.message, warnings: [] });
+    }
+  });
+  var report = { lines: lines, passed: 0, warned: 0, refused: 0,
+    checked: lines.length };
+  lines.forEach(function (entry) {
+    if (entry.status === "PASS") report.passed++;
+    else if (entry.status === "WARN") report.warned++;
+    else report.refused++;
+  });
+  report.ok = report.refused === 0;
+  return report;
+}
+
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { parseQuantity: parseQuantity, solveDilution: solveDilution,
     planSerial: planSerial, checkLine: checkLine, formatSig: formatSig,
-    pipettingWarnings: pipettingWarnings, parseFold: parseFold };
+    pipettingWarnings: pipettingWarnings, parseFold: parseFold,
+    parseRatio: parseRatio, checkProtocol: checkProtocol };
 }
 /* Page wiring. Skipped under Node, where there is no document. */
 if (typeof document !== "undefined") {
   var out = document.getElementById("out");
   var screen = document.getElementById("screen");
   var lamp = document.getElementById("interlock-lamp");
-  var modes = ["dilute", "check", "serial"];
+  var modes = ["dilute", "check", "serial", "protocol"];
   function esc(s) {
     return String(s).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
   }
@@ -751,9 +962,66 @@ if (typeof document !== "undefined") {
         "Serial fade across the plate, " + start.trim() + " to " + describe(last.concentration) + ".");
     } catch (e) { showBad(e); }
   }
+  var SAMPLE_PROTOCOL = [
+    "# Sample protocol. Two lines are deliberately bad.",
+    "0.9% w/v",
+    "dilute 10 mM -> 1 mM in 100 uL",
+    "dilute 2.5x10^6 cells/mL -> 5x10^5 cells/mL in 10 mL",
+    "serial start 10 mM factor 10-fold steps 3 transfer 100 uL",
+    "ratio 1:10 total",
+    "percent 5% w/v",
+    "mass concentration 1 M mw 180.16 g/mol volume 100 mL",
+    "dilute 1 M -> 1 uM in 100 uL",
+    "5%",
+    "1:10",
+    "dilute 500 uM -> 1 mM in 100 uL"
+  ].join("\n");
+  function runProtocol() {
+    try {
+      var report = checkProtocol(document.getElementById("protocol-text").value);
+      if (report.checked === 0) {
+        showOk("<p class=\"big\">Nothing to check.</p>" +
+          "<p class=\"kindline\">Paste protocol lines, or load the sample. " +
+          "Blank lines and hash comments are skipped.</p>");
+        return;
+      }
+      var rows = report.lines.map(function (entry) {
+        var cls = entry.status === "PASS" ? "pass"
+          : (entry.status === "WARN" ? "warn-st" : "refused-st");
+        return "<div class=\"proto-line\"><div class=\"head\">" +
+          "<span class=\"no\">line " + entry.number + "</span>" +
+          "<span class=\"st " + cls + "\">" + entry.status + "</span>" +
+          "<span class=\"src\">" + esc(entry.text) + "</span></div>" +
+          "<p class=\"msg" + (entry.status === "REFUSED" ? " bad" : "") + "\">" +
+          esc(entry.message) + "</p>" + warnHtml(entry.warnings) + "</div>";
+      }).join("");
+      var summary = report.passed + " pass, " + report.warned + " warn, " +
+        report.refused + " refused, " + report.checked + " checked";
+      if (report.refused > 0) {
+        screen.className = "screen alarm";
+        lamp.className = "lamp on-red";
+        out.className = "out show";
+        out.innerHTML = "<div class=\"refused\">INTERLOCK</div>" +
+          "<p class=\"big\">" + summary + ".</p>" + rows;
+      } else {
+        showOk("<p class=\"big\">" + summary + ".</p>" + rows);
+        var withFactor = report.lines.filter(function (e) { return e.factor; })[0];
+        if (withFactor) {
+          setPlate(withFactor.factor, withFactor.firstLabel, withFactor.lastLabel,
+            "Protocol checked line by line. Plate shows the first dilution, " +
+            withFactor.firstLabel + " to " + withFactor.lastLabel + ".");
+        }
+      }
+    } catch (e) { showBad(e); }
+  }
+  document.getElementById("protocol-sample").addEventListener("click", function () {
+    document.getElementById("protocol-text").value = SAMPLE_PROTOCOL;
+    runProtocol();
+  });
   document.getElementById("form-dilute").addEventListener("submit", function (ev) { ev.preventDefault(); runDilute(); });
   document.getElementById("form-check").addEventListener("submit", function (ev) { ev.preventDefault(); runCheck(); });
   document.getElementById("form-serial").addEventListener("submit", function (ev) { ev.preventDefault(); runSerial(); });
+  document.getElementById("form-protocol").addEventListener("submit", function (ev) { ev.preventDefault(); runProtocol(); });
 
   var presets = {
     "bare-percent": function () { setMode("check"); document.getElementById("line").value = "5%"; runCheck(); },
@@ -764,7 +1032,8 @@ if (typeof document !== "undefined") {
     "no-mw": function () { setMode("dilute"); setDilute("10 mg/mL", "1 mM", "100 uL", ""); runDilute(); },
     "saline": function () { setMode("check"); document.getElementById("line").value = "0.9% w/v"; runCheck(); },
     "cells": function () { setMode("dilute"); setDilute("2.5x10^6 cells/mL", "5x10^5 cells/mL", "10 mL", ""); runDilute(); },
-    "good": function () { setMode("dilute"); setDilute("10 mM", "1 mM", "100 uL", ""); runDilute(); }
+    "good": function () { setMode("dilute"); setDilute("10 mM", "1 mM", "100 uL", ""); runDilute(); },
+    "protocol": function () { setMode("protocol"); document.getElementById("protocol-text").value = SAMPLE_PROTOCOL; runProtocol(); }
   };
   function setDilute(c1, c2, v2, mw) {
     document.getElementById("c1").value = c1;
