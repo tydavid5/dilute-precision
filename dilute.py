@@ -611,6 +611,42 @@ def pipetting_warnings(volume_ul: float, label: str = "volume") -> list:
     return warnings
 
 
+def serial_rescue(c1_val, c2_val, kind, final_volume_ul):
+    """Concrete rescue when one step needs an unpipettable stock volume.
+
+    100-fold steps of 10 uL into 990 uL diluent, then a final step sized
+    to the requested final volume. Returns lines, or empty if no rescue
+    is needed or the final volume is too small to pipette into.
+    """
+    if c1_val <= 0 or c2_val <= 0 or c2_val >= c1_val:
+        return []
+    factor = c1_val / c2_val
+    if final_volume_ul / factor >= 0.5:
+        return []
+    lines = []
+    value = c1_val
+    remaining = factor
+    step = 0
+    while remaining > 100:
+        step += 1
+        value /= 100
+        remaining /= 100
+        lines.append(
+            "rescue step " + str(step) + ": 10 uL into 990 uL diluent, "
+            "100-fold, now " + Quantity(kind, value).describe())
+        if step > 50:
+            return []
+    final_transfer = final_volume_ul / remaining
+    if final_transfer < 0.5:
+        return []
+    lines.append(
+        "rescue final: " + format_sig(final_transfer) + " uL of the last "
+        "tube plus " + format_sig(final_volume_ul - final_transfer)
+        + " uL diluent gives " + Quantity(kind, c2_val).describe()
+        + " in " + format_sig(final_volume_ul) + " uL")
+    return lines
+
+
 @dataclass
 class DilutionResult:
     stock_concentration: Quantity
@@ -710,6 +746,10 @@ def solve_dilution(c1=None, v1=None, c2=None, v2=None, mw=None) -> DilutionResul
         warnings += pipetting_warnings(diluent, "diluent volume")
     if c2_val == c1_val and c1_val != 0:
         warnings.append("final concentration equals stock, no dilution happens")
+    rescue = serial_rescue(c1_val, c2_val, kind, v2_ul)
+    if rescue:
+        warnings.append("serial rescue plan, pipettable at every step:")
+        warnings.extend(rescue)
     return DilutionResult(
         stock_concentration=Quantity(kind, c1_val, (c1_q.original if c1_q else "")),
         final_concentration=Quantity(kind, c2_val, (c2_q.original if c2_q else "")),
@@ -781,6 +821,14 @@ def plan_serial(start, factor, steps, transfer, total=None) -> list:
                 "range, refused rather than reported as zero.")
         warnings = pipetting_warnings(transfer_ul, "transfer volume")
         warnings += pipetting_warnings(diluent_ul, "diluent volume")
+        if start_q.kind == "molar":
+            molecules = value * (total_ul / 1e6) * 6.02214076e23
+            if molecules < 1:
+                warnings.append(
+                    "step " + str(index) + " holds about "
+                    + format_sig(molecules) + " molecules in the tube, "
+                    "below one molecule. This step is past the single "
+                    "molecule floor, most tubes hold nothing at all.")
         plan.append(SerialStep(
             step=index,
             concentration=Quantity(start_q.kind, value, "step " + str(index)),

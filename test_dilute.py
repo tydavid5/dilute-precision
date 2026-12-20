@@ -949,5 +949,28 @@ class TestJsParity(unittest.TestCase):
                                            quantity.value, places=12)
 
 
+class TestSerialRescueAndMoleculeFloor(unittest.TestCase):
+    def test_rescue_plan_for_unpipettable_stock(self):
+        result = solve_dilution(c1="1 M", c2="1 nM", v2="1 mL")
+        text = "\n".join(result.warnings)
+        self.assertIn("serial rescue plan", text)
+        self.assertIn("rescue step 4", text)
+        self.assertIn("100 uL of the last tube plus 900 uL", text)
+
+    def test_no_rescue_when_pipettable(self):
+        result = solve_dilution(c1="10 mM", c2="1 mM", v2="100 uL")
+        self.assertNotIn("rescue", "\n".join(result.warnings))
+
+    def test_molecule_floor_warning(self):
+        plan = plan_serial("1 M", "10-fold", 30, "100 uL")
+        text = "\n".join(w for step in plan for w in step.warnings)
+        self.assertIn("below one molecule", text)
+
+    def test_no_molecule_floor_warning_early(self):
+        plan = plan_serial("1 M", "10-fold", 3, "100 uL")
+        text = "\n".join(w for step in plan for w in step.warnings)
+        self.assertNotIn("molecule", text)
+
+
 if __name__ == "__main__":
     unittest.main()

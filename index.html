@@ -588,6 +588,22 @@ function pipettingWarnings(volumeUl, label) {
   return warnings;
 }
 
+function serialRescue(c1, c2, kind, finalVolumeUl) {
+  if (c1 <= 0 || c2 <= 0 || c2 >= c1) return [];
+  var factor = c1 / c2;
+  if (finalVolumeUl / factor >= 0.5) return [];
+  var lines = [], value = c1, remaining = factor, step = 0;
+  while (remaining > 100) {
+    step += 1; value /= 100; remaining /= 100;
+    lines.push("rescue step " + step + ": 10 uL into 990 uL diluent, 100-fold, now " + describe({kind: kind, value: value}));
+    if (step > 50) return [];
+  }
+  var finalTransfer = finalVolumeUl / remaining;
+  if (finalTransfer < 0.5) return [];
+  lines.push("rescue final: " + formatSig(finalTransfer) + " uL of the last tube plus " + formatSig(finalVolumeUl - finalTransfer) + " uL diluent gives " + describe({kind: kind, value: c2}) + " in " + formatSig(finalVolumeUl) + " uL");
+  return lines;
+}
+
 function solveDilution(c1Text, c2Text, v2Text, mwText) {
   var c1q = asQuantity(c1Text, CONC_KINDS, "stock concentration c1", true);
   var c2q = asQuantity(c2Text, CONC_KINDS, "final concentration c2", true);
@@ -605,6 +621,8 @@ function solveDilution(c1Text, c2Text, v2Text, mwText) {
   var warnings = pipettingWarnings(v1, "stock volume");
   if (diluent > 0) warnings = warnings.concat(pipettingWarnings(diluent, "diluent volume"));
   if (c2 === c1 && c1 !== 0) warnings.push("final concentration equals stock, no dilution happens");
+  var rescue = serialRescue(c1, c2, kind, v2);
+  if (rescue.length) { warnings.push("serial rescue plan, pipettable at every step:"); warnings = warnings.concat(rescue); }
   return { stockVolumeUl: v1, diluentVolumeUl: diluent, finalVolumeUl: v2,
     dilutionFactor: finiteResult(c1 / c2, "dilution factor"), warnings: warnings, kind: kind };
 }
@@ -661,6 +679,10 @@ function planSerial(startText, factorText, stepsText, transferText) {
       fail("serial plan underflowed to zero at step " + i + ". That many " +
         "steps at this factor is outside physical range, refused rather " +
         "than reported as zero.");
+    }
+    if (start.kind === "molar") {
+      var molecules = value * (total / 1e6) * 6.02214076e23;
+      if (molecules < 1) warnings.push("step " + i + " holds about " + formatSig(molecules) + " molecules in the tube, below one molecule. This step is past the single molecule floor, most tubes hold nothing at all.");
     }
     plan.push({ step: i, concentration: { kind: start.kind, value: value },
       transferUl: transfer, diluentUl: diluent, totalUl: total });
