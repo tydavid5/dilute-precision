@@ -9,7 +9,7 @@ Dilute is a lab dilution and concentration checker built for the Code Olympics W
 ## Judge path, five minutes
 
 1. Open the live demo below. Open the Protocol tab, load the sample protocol, and watch every line get PASS, WARN or REFUSED with its line number while the interlock trips on the bad lines. Then tap the calibration lines at the bottom, especially "add 5%" and "dilute 1:10".
-2. Run `python -m unittest`. One command, no dependencies, 135 tests. One test runs the page core under Node and checks it accepts and refuses exactly what the Python tool does on a hostile corpus.
+2. Run `python -m unittest`. One command, no dependencies, 139 tests. One test runs the page core under Node and checks it accepts and refuses exactly what the Python tool does on a hostile corpus.
 3. Cheat from the terminal: `python dilute.py check "5%"`, `python dilute.py check "1,5 mM"`, `python dilute.py dilute "150% v/v" "10% v/v" "100 uL"`. Each one refuses with the fix in the message.
 4. Read "What it refuses, and why" below. That list is the product.
 
@@ -83,7 +83,7 @@ One command, no dependencies:
 python -m unittest
 ```
 
-The suite covers batch protocol checking, parsing, unit traps, ambiguity refusal, hostile input, overflow and underflow refusal, unicode digits and fractions, decimal commas, cell and CFU counts, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, rounding, the command line itself, and page to Python parity under Node. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
+The suite covers batch protocol checking, parsing, unit traps, ambiguity refusal, hostile input, overflow and underflow refusal, unicode digits and fractions, decimal commas, cell and CFU counts, dilution solving in every direction, serial plans, mass and molarity roundtrips, percent conversions, pipetting warnings, serial rescue plans, the single molecule floor, rounding, the command line itself, and page to Python parity under Node. Property style roundtrip tests solve a dilution and then solve it backwards across a grid of concentrations and factors, so a solver that is only right in one direction gets caught.
 
 ## What it understands
 
